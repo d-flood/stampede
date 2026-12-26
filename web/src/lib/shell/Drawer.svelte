@@ -64,12 +64,13 @@
 		onsetup?(agent: Agent, step: SetupStep): void;
 		/** Asks for another checkout for a Thread that lost its own. */
 		ontarget(thread: Thread): void;
+		divert?(thread: Thread, proceed: () => void): boolean;
 	};
 
 	type Place = 'tabs' | 'home' | 'project';
 	const CHOSEN = 'stampede-drawer-tab';
 
-	let { device, open = $bindable(false), chats, threadChats = [], project, labels, status, marks, chatView, onclosechat, onrigs, onsetup, ontarget }: Props = $props();
+	let { device, open = $bindable(false), chats, threadChats = [], project, labels, status, marks, chatView, onclosechat, onrigs, onsetup, ontarget, divert }: Props = $props();
 
 	let panel: HTMLElement;
 	let terminals = $state<Terminal[]>([]);
@@ -79,8 +80,10 @@
 	let asked = $state<string>();
 	let located = $state.raw<Located & { project: string }>();
 	let locateError = $state('');
+	let failed = $state.raw<{ threadId: string; chatId?: string; error: string }>();
 	let threadError = $state('');
 	let naming = $state(false);
+	let creating = $state(false);
 	let threadName = $state('');
 	let temporary = $state(false);
 	let renewing = $state(false);
@@ -142,8 +145,12 @@
 	const showing = $derived(open && at !== 'tabs');
 	const known = $derived(assistants().map(({ id }) => id).join());
 
+	const threadId = $derived(thread?.id);
+	const bound = $derived(thread?.chatId);
+	const openError = $derived(failed && failed.threadId === threadId && failed.chatId === bound ? failed.error : undefined);
 	$effect(() => {
-		if (showing && thread && !threadChat && !missingRig) openThread(thread.id);
+		void bound;
+		if (showing && threadId && !threadChat && !missingRig && !renewing && !openError) openThread(threadId);
 	});
 
 	$effect(() => {
@@ -164,6 +171,7 @@
 	});
 
 	function openThread(threadId: string) {
+		failed = undefined;
 		threadError = '';
 		device.send({ type: 'thread.open', threadId });
 	}
@@ -175,6 +183,7 @@
 
 	export function newThread() {
 		if (!startable) return;
+		renewing = false;
 		threadName = '';
 		temporary = false;
 		threadError = '';
@@ -227,7 +236,8 @@
 
 	function createThread(event: SubmitEvent) {
 		event.preventDefault();
-		if (!assistant || !threadName.trim()) return;
+		if (creating || !assistant || !threadName.trim()) return;
+		creating = true;
 		device.send({ type: 'thread.create', assistantId: assistant.id, title: threadName, temporary: temporary || undefined, projectId: assistant.project && project?.id });
 	}
 
@@ -236,6 +246,8 @@
 	function message(message: ServerMessage) {
 		switch (message.type) {
 			case 'hello':
+				failed = undefined;
+				creating = false;
 				terminals = message.terminals.filter((terminal) => terminal.owner === 'drawer');
 				break;
 			case 'terminals.changed':
@@ -254,11 +266,14 @@
 				}
 				break;
 			case 'thread.created':
+				creating = false;
 				chooseThread(message.assistantId, message.threadId);
 				naming = false;
 				break;
 			case 'assistant.error':
-				threadError = message.error;
+				if (!creating && threadId && !threadChat && !missingRig) failed = { threadId, chatId: bound, error: message.error };
+				else threadError = message.error;
+				creating = false;
 				break;
 			case 'terminal.title':
 				for (const terminal of terminals) {
@@ -558,7 +573,7 @@
 					{#if threadError}<div class="trust"><InlineWarning role="alert">{threadError}</InlineWarning></div>{/if}
 				</div>
 			</div>
-		{:else if onscreen && at !== 'tabs' && thread && !threadChat && threadError}
+		{:else if onscreen && at !== 'tabs' && thread && !threadChat && openError}
 			<div class="lost">
 				<div class="start transcript" {@attach followEnd}>
 					<div class="pad">
@@ -571,7 +586,7 @@
 					</div>
 				</div>
 				<div class="next">
-					<InlineWarning role="alert">{threadError}</InlineWarning>
+					<InlineWarning role="alert">{openError}</InlineWarning>
 					<Button onclick={() => openThread(thread.id)}>Try again</Button>
 					<Button variant="primary" onclick={newSession}>New Session…</Button>
 				</div>
@@ -643,23 +658,23 @@
 	{/if}
 </section>
 
-<Dialog bind:open={naming} title="New Thread" description={at === 'project' ? `Name the conversation, so you can find it again. It will work in ${here}.` : 'Name the conversation, so you can find it again.'}>
+<Dialog bind:open={naming} dismissible={!creating} title="New Thread" description={at === 'project' ? `Name the conversation, so you can find it again. It will work in ${here}.` : 'Name the conversation, so you can find it again.'}>
 	<form id="{formId}-thread" class="naming" onsubmit={createThread}>
-		<TextField aria-label="Name" bind:value={threadName} required maxlength={80} autocomplete="off" />
-		<div class="kind"><span id="{formId}-kind">Temporary</span><Toggle aria-labelledby="{formId}-kind" aria-describedby="{formId}-about" bind:checked={temporary} /></div>
+		<TextField aria-label="Name" bind:value={threadName} disabled={creating} required maxlength={80} autocomplete="off" />
+		<div class="kind"><span id="{formId}-kind">Temporary</span><Toggle aria-labelledby="{formId}-kind" aria-describedby="{formId}-about" bind:checked={temporary} disabled={creating} /></div>
 		<p id="{formId}-about">{temporary ? `${who} keeps its personality and instructions, but gets none of your preferences, memories or earlier work and keeps nothing for later. You can’t change this once it’s created.` : `${who} remembers across ordinary Threads. Turn this on to keep a conversation out of that.`}</p>
 		{#if temporary}<InlineWarning>The Agent still keeps its own record of the conversation, and so does your History.</InlineWarning>{/if}
 		{#if threadError}<InlineWarning role="alert">{threadError}</InlineWarning>{/if}
 	</form>
 	{#snippet actions()}
-		<Button onclick={() => (naming = false)}>Cancel</Button>
-		<Button type="submit" form="{formId}-thread" variant="primary" disabled={!threadName.trim()}>Create</Button>
+		<Button disabled={creating} onclick={() => (naming = false)}>Cancel</Button>
+		<Button type="submit" form="{formId}-thread" variant="primary" disabled={creating || !threadName.trim()}>Create</Button>
 	{/snippet}
 </Dialog>
 
 {#if renewing && assistant && thread}
 	{#await loadNewSession() then { default: NewSession }}
-		<NewSession bind:open={renewing} {device} {thread} chat={threadChat} defaultRig={assistant.defaultRig} />
+		<NewSession bind:open={renewing} {divert} {device} {thread} chat={threadChat} defaultRig={assistant.defaultRig} />
 	{/await}
 {/if}
 

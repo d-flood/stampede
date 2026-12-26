@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 
-use super::{Assistants, integrations::{self, CHANGED, Integration, Interpreter, Launched, Material, Revision, stored, text}, private_dir, servers::{self, Address, in_use, touch}};
+use super::{Assistants, calls::Pinned, integrations::{self, CHANGED, Integration, Interpreter, Launched, Material, Revision, stored, text}, private_dir, servers::{self, Address, in_use, touch}};
 use crate::{AppState, files::{self, Failure}, holder::Owner, mcp_client::{self, Fault, Stage, fault}};
 
 const PROBE: Duration = Duration::from_secs(8);
@@ -174,12 +174,12 @@ pub(super) const TABLES: &str = "
     );";
 
 /// What a server needs and the names each may go by, with the program that starts a local one first.
-fn needs(material: &Material, content: &str) -> Vec<(Requirement, Vec<String>)> {
+fn needs(material: &Material, address: Option<&Address>) -> Vec<(Requirement, Vec<String>)> {
     let Material::Server { interpreter, requires, .. } = material else { return Vec::new() };
     let main: Vec<String> = match interpreter {
         Some(interpreter) => interpreter.names().iter().map(|name| (*name).to_owned()).collect(),
-        None => match serde_json::from_str(content) {
-            Ok(Address::Stdio { program, .. }) => vec![program],
+        None => match address {
+            Some(Address::Stdio { program, .. }) => vec![program.clone()],
             _ => return Vec::new(),
         },
     };
@@ -192,7 +192,7 @@ fn needs(material: &Material, content: &str) -> Vec<(Requirement, Vec<String>)> 
 /// Everywhere this Host has a program by one of `names`, in the order to prefer.
 fn places<'a>(names: &'a [String], folders: &'a [PathBuf]) -> impl Iterator<Item = PathBuf> + 'a {
     names.iter().filter_map(|name| integrations::program(name))
-        .chain(folders.iter().flat_map(move |folder| names.iter().filter_map(move |name| integrations::program_in(bare(name), folder))))
+        .chain(folders.iter().flat_map(move |folder| names.iter().filter(|name| !Path::new(name).is_absolute()).filter_map(move |name| integrations::program_in(bare(name), folder))))
 }
 
 /// Asks a program for its version, with no more of the Host's environment than a server gets.
@@ -207,17 +207,34 @@ async fn version(program: &Path) -> Option<Version> {
         .find_map(|word| Version::parse(word).or_else(|_| Version::parse(&format!("{word}.0"))).ok())
 }
 
-async fn look(requirement: &Requirement, names: &[String], folders: &[PathBuf]) -> Found {
+async fn look(requirement: &Requirement, names: &[String], folders: &[PathBuf], address: Option<&Address>, approved: Option<&Pinned>) -> Result<Found, Fault> {
     let mut unsuitable = None;
-    for path in places(names, folders).collect::<Vec<_>>() {
-        if requirement.version.is_none() { return Found { standing: Standing::Ready, path: Some(path), version: None }; }
+    let mut candidates = places(names, folders).collect::<Vec<_>>();
+    if let Some(pin) = approved && !candidates.is_empty() {
+        candidates.retain(|path| *path == pin.path);
+        if candidates.is_empty() { return Err(Fault { altered: true, ..fault(Stage::Installation, format!("{} changed since this was approved.", pin.path.display())) }); }
+    }
+    for path in candidates {
+        if requirement.version.is_none() { return Ok(Found { standing: Standing::Ready, path: Some(path), version: None }); }
+        let reviewed = match address {
+            Some(Address::Stdio { files, .. }) => files.get(path.to_string_lossy().as_ref()),
+            _ => None,
+        };
+        if approved.is_some() || reviewed.is_some() {
+            let file = path.clone();
+            let digest = tokio::task::spawn_blocking(move || servers::digest(&file)).await.map_err(|error| fault(Stage::Installation, error))?.ok();
+            if approved.is_some_and(|pin| Some(&pin.digest) != digest.as_ref()) {
+                return Err(Fault { altered: true, ..fault(Stage::Installation, format!("{} changed since this was approved.", path.display())) });
+            }
+            if reviewed.is_some() && reviewed != digest.as_ref() { return Err(servers::altered(&path)); }
+        }
         let version = version(&path).await;
         let standing = if version.as_ref().is_some_and(|version| requirement.met(version)) { Standing::Ready } else { Standing::Unsuitable };
         let found = Found { standing, path: Some(path), version: version.map(|version| version.to_string()) };
-        if standing == Standing::Ready { return found; }
+        if standing == Standing::Ready { return Ok(found); }
         unsuitable.get_or_insert(found);
     }
-    unsuitable.unwrap_or(Found { standing: Standing::Missing, path: None, version: None })
+    Ok(unsuitable.unwrap_or(Found { standing: Standing::Missing, path: None, version: None }))
 }
 
 #[derive(Default)]
@@ -256,7 +273,7 @@ impl Assistants {
     /// What a server in use needs, as last looked at.
     pub(super) fn runtimes(&self, db: &Connection, integration: &Integration, active: &Revision) -> rusqlite::Result<Vec<Runtime>> {
         let content = self.intact(integration, active).unwrap_or_default();
-        needs(&active.material, &content).into_iter().map(|(requirement, _)| {
+        needs(&active.material, serde_json::from_str(&content).ok().as_ref()).into_iter().map(|(requirement, _)| {
             let kept = kept(db, &integration.id, active.revision, &requirement.program)?;
             let found = kept.found.unwrap_or(Found { standing: Standing::Unchecked, path: None, version: None });
             let lacking = matches!(found.standing, Standing::Missing | Standing::Unsuitable);
@@ -279,10 +296,14 @@ impl Assistants {
     }
 
     /// Finds what a server needs on this Host: the program that starts a local one, if there is one, and the folders set up for it.
-    pub(super) async fn ready(&self, integration: &Integration, active: &Revision, content: &str) -> Result<(Option<PathBuf>, Vec<PathBuf>), Fault> {
+    pub(super) async fn ready(&self, integration: &Integration, active: &Revision, content: &str, mut approved: Option<&Pinned>) -> Result<(Option<PathBuf>, Vec<PathBuf>), Fault> {
         let folders = self.folders(integration);
+        let address = serde_json::from_str(content).ok();
         let mut found = Vec::new();
-        for (requirement, names) in needs(&active.material, content) { found.push((look(&requirement, &names, &folders).await, requirement)); }
+        for (requirement, names) in needs(&active.material, address.as_ref()) {
+            self.check_active(integration, active)?;
+            found.push((look(&requirement, &names, &folders, address.as_ref(), approved.take()).await?, requirement));
+        }
         let (id, revision) = (integration.id.clone(), active.revision);
         let rows: Vec<_> = found.iter().map(|(found, requirement)| (requirement.program.clone(), text(found))).collect();
         let attempts = self.write(move |db| {
@@ -315,18 +336,22 @@ impl Assistants {
         let conflict = |reason: &str| (StatusCode::CONFLICT, reason.to_owned());
         let _starting = self.servers.starting.lock().await;
         let content = self.intact(&integration, &active).ok_or_else(|| conflict(integrations::ALTERED))?;
-        let needs = needs(&active.material, &content);
+        let address = serde_json::from_str(&content).ok();
+        let needs = needs(&active.material, address.as_ref());
         let (requirement, names) = needs.iter().find(|(requirement, _)| requirement.program == approval.program).ok_or_else(|| conflict(CHANGED))?;
         let known = {
             let db = self.db.lock().unwrap();
-            if !in_use(&db, &integration.id, active.revision).map_err(broken)? { return Err(conflict(CHANGED)); }
+            if !servers::available(&db, &integration.id, active.revision).map_err(broken)? { return Err(conflict(CHANGED)); }
             kept(&db, &integration.id, active.revision, &requirement.program).map_err(broken)?
         };
         let open = known.terminal.filter(|terminal| self.terminals.live(terminal));
         if open.is_some() && known.attempts == approval.attempts + 1 { return Ok(open); }
         if open.is_some() || known.attempts != approval.attempts { return Err(conflict("Its setup was already started since you looked. Check what came of it first.")); }
         let offer = self.offer(&integration, requirement).filter(|offer| offer.digest == approval.digest).ok_or_else(|| conflict(CHANGED))?;
-        if look(requirement, names, &self.folders(&integration)).await.standing == Standing::Ready {
+        let found = look(requirement, names, &self.folders(&integration), address.as_ref(), None).await.map_err(|fault| conflict(&fault.reason))?;
+        let _opening = self.opening.lock().await;
+        if !servers::available(&self.db.lock().unwrap(), &integration.id, active.revision).map_err(broken)? { return Err(conflict(CHANGED)); }
+        if found.standing == Standing::Ready {
             self.check(integration, active);
             return Ok(None);
         }

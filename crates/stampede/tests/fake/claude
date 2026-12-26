@@ -212,7 +212,8 @@ if '--mcp-config' in args:
     if not Path(mcp['command']).is_file() or mcp['args'][:2] != ['chat-tools', '--data-dir'] or len(mcp['args']) != 5 or mcp['args'][3] != '--chat-id' or not mcp['args'][4] or not Path(mcp['args'][2]).is_absolute():
         fail(f'invalid chat HTML server: {mcp}')
     if errand:
-        if args[args.index('--allowedTools') + 1] != 'mcp__stampede_chat__home_projects' or [args[args.index(flag) + 1] for flag in ['--tools', '--setting-sources']] != ['', '']:
+        allowed = '' if 'You have no tools' in args[args.index('--append-system-prompt') + 1] else 'mcp__stampede_chat__home_projects'
+        if args[args.index('--allowedTools') + 1] != allowed or [args[args.index(flag) + 1] for flag in ['--tools', '--setting-sources']] != ['', '']:
             fail(f'an errand may use more than one tool: {args}')
         if '--strict-mcp-config' not in args or '--disable-slash-commands' not in args or '--add-dir' in args or args[args.index('--permission-mode') + 1] != 'default':
             fail(f'an errand has more than its one tool: {args}')

@@ -47,6 +47,13 @@ fn names(active: &Revision) -> &[String] {
     if let Material::Server { credentials, .. } = &active.material { credentials } else { &[] }
 }
 
+pub(super) fn generation(db: &Connection, id: &str, active: &Revision) -> rusqlite::Result<Option<i64>> {
+    if names(active).is_empty() { return Ok(Some(0)); }
+    db.query_row("SELECT credential_generation FROM integration_revisions WHERE integration = ?1 AND revision = ?2
+        AND (SELECT COUNT(saved) FROM integration_credentials WHERE integration = ?1 AND revision = ?2) = ?3",
+        params![id, active.revision, names(active).len() as i64], |row| row.get(0)).optional()
+}
+
 impl Assistants {
     pub(super) fn credentials(&self, db: &Connection, integration: &Integration, active: &Revision) -> rusqlite::Result<Vec<Credential>> {
         names(active).iter().map(|name| Ok(Credential { name: name.clone(), saved_at: saved(db, &integration.id, active.revision, name)? })).collect()
@@ -64,6 +71,8 @@ impl Assistants {
 
     /// Takes a server's secrets out of protected storage, or says what the user has to do first.
     pub(super) async fn recall(&self, integration: &Integration, active: &Revision) -> Result<Credentials, String> {
+        if names(active).is_empty() { return Ok(Credentials::new(Vec::new())); }
+        let _entering = self.servers.entering.lock().await;
         let (mut found, mut missing) = (Vec::new(), Vec::new());
         for name in names(active) {
             let known = saved(&self.db.lock().unwrap(), &integration.id, active.revision, name).map_err(|error| error.to_string())?;
@@ -75,7 +84,7 @@ impl Assistants {
         }
         if missing.is_empty() { return Ok(Credentials::new(found)); }
         self.kept(secrets::available().await)?;
-        let needs = format!("It needs {}. Enter {} at Home, never in a Chat.", missing.join(", "), if missing.len() == 1 { "it" } else { "them" });
+        let needs = format!("It needs {}. Enter {} in Integrations, never in a Chat.", missing.join(", "), if missing.len() == 1 { "it" } else { "them" });
         let (id, revision) = (integration.id.clone(), active.revision);
         self.write(move |db| {
             for name in missing { db.execute("UPDATE integration_credentials SET saved = NULL WHERE integration = ? AND revision = ? AND name = ?", params![id, revision, name])?; }
@@ -92,16 +101,21 @@ impl Assistants {
         let known = saved(&self.db.lock().unwrap(), &id, revision, &name).map_err(|error| files::failure(io::Error::other(error)))?;
         if known != entry.saved_at { return Err(conflict("Another Device changed this secret since you looked. Check it, then try again.")); }
         let unusable = |reason: String| (StatusCode::SERVICE_UNAVAILABLE, reason);
+        // Invalidate approvals before the keyring can change, even if the Host stops between writes.
+        let (row, named) = (id.clone(), name.clone());
+        self.write(move |db| {
+            db.execute("INSERT OR REPLACE INTO integration_credentials(integration, revision, name) VALUES (?, ?, ?)", params![row, revision, named])?;
+            db.execute("UPDATE integration_revisions SET credential_generation = credential_generation + 1 WHERE integration = ? AND revision = ?", params![row, revision])?;
+            touch(db, &row)
+        }).await.map_err(files::failure)?;
         let used = if let Some(value) = entry.value {
-            let (row, named) = (id.clone(), name.clone());
-            self.write(move |db| db.execute("INSERT OR IGNORE INTO integration_credentials(integration, revision, name) VALUES (?, ?, ?)", params![row, revision, named]).map(|_| ())).await.map_err(files::failure)?;
             let label = format!("Stampede: {name} for {}", active.name);
             self.kept(secrets::write(&account, &label, &value).await).map_err(unusable)?;
             let id = id.clone();
             self.write(move |db| {
                 // The server may have been replaced while the Host asked to unlock its storage.
                 let used = in_use(db, &id, revision)?;
-                if used { db.execute("UPDATE integration_credentials SET saved = ? WHERE integration = ? AND revision = ? AND name = ?", params![now(), id, revision, name])?; }
+                if used { db.execute("UPDATE integration_credentials SET saved = ? WHERE integration = ? AND revision = ? AND name = ?", params![now().max(known.unwrap_or_default() + 1), id, revision, name])?; }
                 touch(db, &id)?;
                 Ok(used)
             }).await

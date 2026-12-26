@@ -138,7 +138,7 @@ pub async fn locate(host: &Conversations, scope: &Scope, source: &Source) -> std
         return Ok(admitted(scope, &chat).map(|project| Located::Chat(project, Box::new(chat))));
     }
     let Source::Session(key) = source else { return Ok(None) };
-    Ok(host.sessions.admitted(scope.admitted(host), vec![key.clone()]).await?.pop().map(|past| Located::Session(Box::new(past))))
+    Ok(host.sessions.admitted(scope.admitted(), vec![key.clone()]).await?.pop().map(|past| Located::Session(Box::new(past))))
 }
 
 /// Lists each admitted conversation once, `limit` of the recent ones at a time.
@@ -146,7 +146,7 @@ pub async fn activity(host: &Conversations, scope: &Scope, range: Range, after: 
     let first = after.is_none();
     let live: Vec<_> = host.chats.list().into_iter().filter_map(|chat| Some((admitted(scope, &chat)?, chat))).filter(|(_, chat)| !host.chats.unused(&chat.id)).collect();
     let keys: Vec<_> = live.iter().filter_map(|(_, chat)| chat.session_key()).collect();
-    let mut known: HashMap<_, _> = host.sessions.admitted(scope.admitted(host), keys).await?.into_iter().map(|past| (past.key.clone(), past)).collect();
+    let mut known: HashMap<_, _> = host.sessions.admitted(scope.admitted(), keys).await?.into_iter().map(|past| (past.key.clone(), past)).collect();
 
     let (mut active, mut recent, mut outside) = (Vec::new(), Vec::new(), 0);
     for (project, chat) in live {
@@ -175,7 +175,7 @@ pub async fn activity(host: &Conversations, scope: &Scope, range: Range, after: 
             _ => {}
         }
     }
-    let past = host.sessions.active(scope.admitted(host), (range.from, range.until), after, host.chats.session_keys(), limit + 1).await?;
+    let past = host.sessions.active(scope.admitted(), (range.from, range.until), after, host.chats.session_keys(), limit + 1).await?;
     recent.extend(past.into_iter().map(|past| Work {
         place: Place::of(past.updated_at, &past.key), source: Source::Session(past.key.clone()), title: past.title, agent: past.key.agent,
         project: past.project, directory: past.directory, state: State::Closed { resumable: !past.ended }, complete: past.complete,

@@ -13,6 +13,11 @@ pub struct Known {
 }
 
 impl Known {
+    pub fn repository(&self) -> Option<String> {
+        let common = crate::git::common_dir_sync(Path::new(&self.path))?;
+        platform::identity(&common).ok()
+    }
+
     /// The Project its Sessions are catalogued under: for a worktree, its parent.
     pub fn owner(&self) -> &str {
         self.parent.as_ref().unwrap_or(&self.id)

@@ -106,7 +106,9 @@ class ReleaseArchive(unittest.TestCase):
             self.assertIn("verify_release", verifier_build)
             archive = out / "stampede-x86_64-windows.tar.gz"
             with tarfile.open(archive) as tar:
-                self.assertEqual(set(tar.getnames()), {"stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt"})
+                self.assertEqual(set(tar.getnames()), {"stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt", "Monty-LICENSE.txt"})
+                self.assertEqual(tar.extractfile("Monty-LICENSE.txt").read(),
+                                 (SCRIPT.parent / "licenses/Monty.txt").read_bytes())
                 self.assertEqual(tar.extractfile("ConPTY-LICENSE.txt").read(),
                                  (SCRIPT.parent / "licenses/ConPTY.txt").read_bytes())
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()

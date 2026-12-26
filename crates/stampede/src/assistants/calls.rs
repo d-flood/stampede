@@ -5,7 +5,7 @@ use std::{fmt::Write, path::{Path, PathBuf}, sync::Arc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{Assistants, integrations::{self, ALTERED, Integration, Material, Revision, deceptive}, scope, servers::{Address, BUSY, bounded, digest, key, offered}};
+use super::{Assistants, credentials::generation, integrations::{self, ALTERED, Integration, Material, Revision, deceptive}, scope, servers::{Address, BUSY, bounded, digest, key, offered}};
 use crate::{chats::sessions::{Known, Lost, Proof}, mcp_client::{Endpoint, Fault, Stage, Turn, fault}, paths};
 
 const ARGUMENTS_BYTES: usize = 4 * 1024;
@@ -77,6 +77,8 @@ pub struct Call {
     pub revision: i64,
     /// Names the server's code or address.
     digest: String,
+    #[serde(default)]
+    credential_generation: i64,
     pub tool: String,
     /// Names the tool's own description of itself.
     definition: String,
@@ -155,12 +157,17 @@ pub struct Line {
     integration: Integration,
     active: Revision,
     program: Option<Pinned>,
+    credential_generation: i64,
     turn: Turn,
 }
 
 /// Whether `text` holds the path itself, or one inside it.
-fn names(text: &str, path: &str) -> bool {
-    !path.is_empty() && text.match_indices(path).any(|(at, _)| !text[at + path.len()..].starts_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.')))
+fn names(text: &str, path: &str, target: Option<&str>) -> bool {
+    let boundary = |rest: &str| !rest.starts_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.'));
+    !path.is_empty() && text.match_indices(path).any(|(at, _)| {
+        let inside = target.is_some_and(|root| root != path && Path::new(root).starts_with(path) && text[at..].strip_prefix(root).is_some_and(boundary));
+        !inside && boundary(&text[at + path.len()..])
+    })
 }
 
 /// Every form in which a call's arguments could name a file.
@@ -187,10 +194,10 @@ fn texts(value: &Value, found: &mut Vec<String>) {
 }
 
 /// The known Projects that arguments name, by id or by a path in them, innermost first.
-fn named<'a, 'v>(arguments: impl IntoIterator<Item = &'v Value>, known: &'a [Known]) -> Vec<&'a Known> {
+fn named<'a, 'v>(arguments: impl IntoIterator<Item = &'v Value>, known: &'a [Known], target: Option<&str>) -> Vec<&'a Known> {
     let mut found = Vec::new();
     arguments.into_iter().for_each(|value| texts(value, &mut found));
-    let mut named: Vec<_> = known.iter().filter(|project| found.iter().any(|text| *text == project.id || names(text, &project.path))).collect();
+    let mut named: Vec<_> = known.iter().filter(|project| found.iter().any(|text| *text == project.id || names(text, &project.path, target))).collect();
     named.sort_by_key(|project| std::cmp::Reverse(project.path.len()));
     named
 }
@@ -199,7 +206,7 @@ fn named<'a, 'v>(arguments: impl IntoIterator<Item = &'v Value>, known: &'a [Kno
 pub(super) fn permitted<'v>(db: &rusqlite::Connection, assistant: &str, project: Option<&Concern>, arguments: impl IntoIterator<Item = &'v Value>, known: &[Known]) -> Result<(), Barred> {
     let excluded = scope::excluded(db, assistant).map_err(|error| held(error.to_string()))?;
     let concern = project.map(|project| known.iter().find(|known| known.id == project.id).cloned().unwrap_or_else(|| Known { id: project.id.clone(), path: project.path.clone(), parent: None }));
-    let concerned: Vec<Known> = concern.into_iter().chain(named(arguments, known).into_iter().cloned()).collect();
+    let concerned: Vec<Known> = concern.into_iter().chain(named(arguments, known, None).into_iter().cloned()).collect();
     match concerned.iter().find(|project| excluded.iter().any(|excluded| excluded.covers(project))) {
         Some(project) => Err(excluded_from_home(project)),
         None => Ok(()),
@@ -220,15 +227,14 @@ impl Assistants {
     /// said to concern and those its arguments name, innermost first.
     pub async fn concern<'v>(&self, project: Option<String>, thread: Option<&str>, arguments: impl IntoIterator<Item = &'v Value>, known: &[Known]) -> Result<(Option<Concern>, Vec<Proof>), String> {
         let explicit = project.map(|id| known.iter().find(|project| project.id == id).ok_or("This Host knows no Project with that id.")).transpose()?;
-        let mut concerned: Vec<&Known> = explicit.into_iter().chain(named(arguments, known)).collect();
         if let Some(id) = thread {
             let (_, thread) = self.thread(id).ok_or_else(|| self.missing(id))?;
             self.steady(&thread)?;
             let held = thread.target.ok_or("This Thread has no target.")?;
-            let within = |project: &&Known| Path::new(&project.path).starts_with(&held.path) || Path::new(&held.path).starts_with(&project.path);
-            if !concerned.iter().all(within) { return Err("This Thread acts only on its own target. The user can start a Thread in the other checkout.".to_owned()); }
+            if explicit.into_iter().chain(named(arguments, known, Some(&held.path))).any(|project| project.id != held.project) { return Err("This Thread acts only on its own target. The user can start a Thread in the other checkout.".to_owned()); }
             return Ok((Some(Concern { id: held.project, path: held.path }), vec![held.proof]));
         }
+        let mut concerned: Vec<&Known> = explicit.into_iter().chain(named(arguments, known, None)).collect();
         concerned.dedup_by_key(|project| &project.id);
         let mut checkouts = Vec::new();
         for project in &concerned { checkouts.push(self.sessions.prove(Path::new(&project.path)).await.map_err(|error| error.to_string())?); }
@@ -250,10 +256,13 @@ impl Assistants {
         let active = integration.active.clone().ok_or("The user hasn't approved that integration, so it can't be used.")?;
         let Material::Server { interpreter, .. } = &active.material else { return Err("Only an MCP server has tools to call.".to_owned()) };
         let content = self.intact(&integration, &active).ok_or(ALTERED)?;
-        let definition = {
+        let (definition, credential_generation) = {
             let db = self.db.lock().unwrap();
-            offered(&db, &integration.id, active.revision).map_err(|error| error.to_string())?.into_iter().find(|offered| offered.tool.name == tool && offered.offered).map(|offered| offered.tool)
-        }.ok_or_else(|| format!("{} offers no tool called {tool}.", active.name))?;
+            let definition = offered(&db, &integration.id, active.revision).map_err(|error| error.to_string())?.into_iter().find(|offered| offered.tool.name == tool && offered.offered).map(|offered| offered.tool)
+                .ok_or_else(|| format!("{} offers no tool called {tool}.", active.name))?;
+            let generation = generation(&db, &id, &active).map_err(|error| error.to_string())?.ok_or("Enter the server's missing secrets before approving a call.")?;
+            (definition, generation)
+        };
         match role {
             Some(Role::Read) if !definition.read_only => return Err(format!("{tool} doesn't declare itself read-only, so it can't be an input. Stampede may read an input again after a restart.")),
             Some(Role::Find) if !definition.read_only => return Err(format!("{tool} doesn't declare itself read-only, so Stampede can't use it to check who is signed in.")),
@@ -269,12 +278,12 @@ impl Assistants {
             _ => None,
         };
         let program = if url.is_some() { None } else {
-            let (program, _) = self.ready(&integration, &active, &content).await.map_err(|fault| fault.reason)?;
+            let (program, _) = self.ready(&integration, &active, &content, None).await.map_err(|fault| fault.reason)?;
             let path = program.ok_or("This Host doesn't have the program that starts it.")?;
             Some(pinned(path).await?)
         };
         let (project, checkouts) = self.concern(project, thread.as_deref(), arguments.values(), known).await?;
-        let call = Call { role, integration: id, name: active.name.clone(), revision: active.revision, digest: active.digest.clone(), tool, definition, program, url, arguments, target, project, thread, checkouts };
+        let call = Call { role, integration: id, name: active.name.clone(), revision: active.revision, digest: active.digest.clone(), credential_generation, tool, definition, program, url, arguments, target, project, thread, checkouts };
         self.standing(assistant, &call, known).map_err(|barred| barred.reason)?;
         Ok(call)
     }
@@ -290,6 +299,7 @@ impl Assistants {
         let integration = integrations::find(&db, assistant, &call.integration).map_err(read)?.ok_or_else(removed)?;
         let active = integration.active.as_ref().ok_or_else(removed)?;
         if active.revision != call.revision || active.digest != call.digest { return Err(stale(format!("{name} is now revision {}, not the revision {} this was approved for.", active.revision, call.revision))); }
+        if generation(&db, &integration.id, active).map_err(read)? != Some(call.credential_generation) { return Err(stale(format!("{name}'s secrets changed since this was approved."))); }
         if self.intact(&integration, active).is_none() { return Err(stale(format!("{name}'s stored file no longer matches what was reviewed."))); }
         let tools = offered(&db, &integration.id, active.revision).map_err(read)?;
         let tool = tools.iter().find(|offered| offered.tool.name == call.tool && offered.offered);
@@ -315,7 +325,7 @@ impl Assistants {
         let integration = self.integration(assistant, &call.integration).map_err(|error| error.to_string())?.ok_or_else(|| format!("{} was removed from {}.", call.name, self.called(assistant)))?;
         let active = integration.active.clone().ok_or_else(|| format!("{} was removed from {}.", call.name, self.called(assistant)))?;
         let turn = tokio::time::timeout(BUSY, self.servers.client.turn(&key(&integration.id, active.revision))).await.map_err(|_| format!("{} was busy with another call for too long.", call.name))?;
-        Ok(Line { assistants: Arc::clone(self), integration, active, program: call.program.clone(), turn })
+        Ok(Line { assistants: Arc::clone(self), integration, active, program: call.program.clone(), credential_generation: call.credential_generation, turn })
     }
 }
 
@@ -326,10 +336,10 @@ async fn pinned(path: PathBuf) -> Result<Pinned, String> {
 impl Line {
     /// Connects anew, so that what answers is proven to be what the user approved and not merely what was running.
     pub async fn open(&mut self) -> Result<(), Fault> {
-        let Self { assistants, integration, active, program: approved, turn } = self;
+        let Self { assistants, integration, active, program: approved, credential_generation, turn } = self;
         let mut swapped = None;
         let endpoint = async {
-            let (endpoint, credentials) = assistants.endpoint(integration, active).await?;
+            let (endpoint, credentials) = assistants.endpoint(integration, active, approved.as_ref()).await?;
             if let Endpoint::Local { program, .. } = &endpoint {
                 let found = pinned(program.clone()).await.map_err(|reason| fault(Stage::Installation, reason))?;
                 if approved.as_ref() != Some(&found) {
@@ -338,6 +348,9 @@ impl Line {
                     return Err(fault(Stage::Installation, reason));
                 }
             }
+            assistants.check_active(integration, active)?;
+            let current = generation(&assistants.db.lock().unwrap(), &integration.id, active).map_err(|error| fault(Stage::Credentials, error))?;
+            if current != Some(*credential_generation) { return Err(fault(Stage::Credentials, "The server's secrets changed.")); }
             Ok((endpoint, credentials))
         };
         let reached = turn.connect(endpoint, true).await;
@@ -346,11 +359,13 @@ impl Line {
         assistants.reached(integration, active, reached).await.map_err(|failed| failed.unwrap_or_else(|| fault(Stage::Connection, "Stampede couldn't save that server's condition.")))
     }
 
-    /// Makes a call once and only once, for `login` if it concerns one.
-    pub async fn call(&mut self, call: &Call, login: Option<&str>) -> Answer {
+    pub async fn call(&mut self, call: &Call, sign_in: Option<(&str, &str)>) -> Answer {
         let mut arguments = call.arguments.clone();
-        if let Some(login) = login { arguments.insert(LOGIN.to_owned(), login.into()); }
-        match self.turn.call(&call.tool, Value::Object(arguments)).await {
+        let meta = sign_in.map(|(login, receipt)| {
+            arguments.insert(LOGIN.to_owned(), login.into());
+            serde_json::json!({ "stampede/receipt": receipt })
+        });
+        match self.turn.call(&call.tool, Value::Object(arguments), meta).await {
             Ok(Err(reason)) => Answer::Failed(cut(&reason, EVIDENCE_BYTES)),
             Ok(Ok(mut result)) => {
                 let empty = result["content"].as_array().is_none_or(Vec::is_empty) && result["structuredContent"].is_null();

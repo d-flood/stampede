@@ -76,8 +76,9 @@ impl Interpreter {
     }
 
     /// Its own copy of a checked file, so changing the stored one now can't change what runs.
-    pub(super) fn copy(self, content: &[u8]) -> io::Result<tempfile::TempPath> {
-        let mut copy = tempfile::Builder::new().prefix("stampede-script-").suffix(&format!(".{}", self.extension())).tempfile()?;
+    pub(super) fn copy(self, folder: &Path, content: &[u8]) -> io::Result<tempfile::TempPath> {
+        // Interpreters look for imports beside the script.
+        let mut copy = tempfile::Builder::new().prefix("stampede-script-").suffix(&format!(".{}", self.extension())).tempfile_in(folder)?;
         copy.write_all(content)?;
         Ok(copy.into_temp_path())
     }
@@ -310,7 +311,7 @@ pub fn tool() -> Value {
                 "program": text("For a server already on this Host: its program, as a name on PATH or an absolute path.", DETAIL_CHARS),
                 "arguments": { "type": "array", "maxItems": ARGUMENTS, "items": { "type": "string", "maxLength": ARGUMENT_BYTES }, "description": "The program's arguments, with absolute paths and exact package versions. Never include a secret." },
                 "url": text("For a remote server: its Streamable HTTP endpoint. Never include a secret.", URL_BYTES),
-                "credentials": { "type": "array", "maxItems": DETAILS, "items": { "type": "string", "pattern": CREDENTIAL }, "description": "The names, never the values, of the secrets a server can't work without: the environment variables a local one reads, or the headers a remote one expects, such as Authorization (sent as a bearer token) or X-API-Key. The user enters them at Home." },
+                "credentials": { "type": "array", "maxItems": DETAILS, "items": { "type": "string", "pattern": CREDENTIAL }, "description": "The names, never the values, of the secrets a server can't work without: the environment variables a local one reads, or the headers a remote one expects, such as Authorization (sent as a bearer token) or X-API-Key. The user enters them in the receiving Assistant’s Integrations." },
                 "requires": { "type": "array", "maxItems": DETAILS, "items": {
                     "type": "object", "properties": {
                         "program": text("Its name on PATH, such as uv, node or python3.", 64),
@@ -326,7 +327,7 @@ pub fn tool() -> Value {
                 "dependencies": list("Anything else it needs, such as packages it downloads. Programs belong in `requires`."),
                 "access": list("Every file, service, device and privilege it uses."),
                 "risks": list("What could go wrong, and what can't be undone."),
-                "integration": text("In Home: the id to act on. With `propose`, submits a new version of it.", 64),
+                "integration": text("In an Assistant, the id to act on. With `propose`, submits a new version of it.", 64),
                 "tool": text("With `read` of a server: the one tool to describe in full.", 128),
             }, "required": ["action"], "additionalProperties": false,
         },
@@ -864,6 +865,7 @@ pub async fn inspect(State(state): State<AppState>, Param(id): Param<String>) ->
 
 pub async fn act(State(state): State<AppState>, Param(id): Param<String>, Json(action): Json<Action>) -> Result<StatusCode, Failure> {
     let home = keeper(&state, "integrations", &id)?;
+    let _opening = state.assistants.opening.lock().await;
     let setups = state.assistants.setup_terminals(&id).map_err(files::failure)?;
     state.assistants.decide(home.clone(), id.clone(), action).await.map_err(files::failure)?.map_err(|reason| (StatusCode::CONFLICT, reason))?;
     // What the user no longer has isn't set up any further.
@@ -921,7 +923,8 @@ pub fn run_script(args: RunScriptArgs) -> io::Result<()> {
         (None, _) => format!("{ALTERED} Nothing ran."),
         (_, None) => "This Host has no program to run it with. Nothing ran.".to_owned(),
         (Some(content), Some(program)) => {
-            let copy = args.interpreter.copy(&content)?;
+            let folder = args.file.parent().ok_or_else(|| io::Error::other("The script has no directory."))?;
+            let copy = args.interpreter.copy(folder, &content)?;
             #[cfg(unix)]
             outlive_interrupts()?;
             #[cfg(target_os = "linux")]

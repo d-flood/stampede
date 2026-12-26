@@ -6,11 +6,11 @@ use axum::{Json, extract::{Path as Param, State}, http::StatusCode};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Automation, Belongs, Error, Occurrence, Outcome, Project, Step, broken, find, history, label, refuse, stored, text};
+use super::{Automation, Belongs, Error, Happened, Occurrence, Outcome, Project, Step, broken, find, history, label, refuse, stored, text};
 use crate::{
     AppState,
-    assistants::{Assistants, Thread, linked::Linked},
-    chats::{Chat, Chats, sessions::{Known, SessionKey, Sessions}},
+    assistants::{Assistants, Thread, calls::Barred, linked::Linked},
+    chats::{Chat, Chats, sessions::{Known, Proof, SessionKey, Sessions}},
     files::Failure,
     holder::Owner,
 };
@@ -89,15 +89,23 @@ pub struct Target {
     /// What finds a Chat again once it is reopened under another id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session: Option<SessionKey>,
-    /// Whether it is a Thread with a checkout of its own.
-    #[serde(skip)]
-    aimed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkout: Option<Proof>,
 }
 
 impl Target {
     /// The Thread it is, if that works in a checkout of its own.
     pub fn held(&self) -> Option<&str> {
-        self.aimed.then_some(&self.place.id)
+        self.checkout.as_ref().map(|_| self.place.id.as_str())
+    }
+
+    pub fn standing(&self, assistants: &Assistants, known: &[Known]) -> Result<(), Barred> {
+        if self.kind() != Kind::Thread { return Ok(()); }
+        let (assistant, thread) = assistants.thread(self.id()).ok_or_else(|| Barred { reason: assistants.missing(self.id()), stale: false })?;
+        if thread.target.as_ref().map(|target| &target.proof) != self.checkout.as_ref() {
+            return Err(Barred { reason: "This Thread has a different target. Review it before sending the message there.".to_owned(), stale: true });
+        }
+        assistants.stands(&assistant.id, None, self.checkout.as_slice(), known)
     }
 
     fn key(&self) -> String {
@@ -127,11 +135,11 @@ impl Target {
     }
 
     pub fn chat(chat: &Chat) -> Self {
-        Self { place: Place { kind: Kind::Chat, id: chat.id.clone() }, title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), session: chat.session_key(), aimed: false }
+        Self { place: Place { kind: Kind::Chat, id: chat.id.clone() }, title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), session: chat.session_key(), checkout: None }
     }
 
     pub fn thread(thread: &Thread) -> Self {
-        Self { place: Place { kind: Kind::Thread, id: thread.id.clone() }, title: thread.title.clone(), session: None, aimed: thread.target.is_some() }
+        Self { place: Place { kind: Kind::Thread, id: thread.id.clone() }, title: thread.title.clone(), session: None, checkout: thread.target.as_ref().map(|target| target.proof.clone()) }
     }
 }
 
@@ -217,7 +225,7 @@ impl Conversations {
         Ok(match self.find(belongs, place, session).await? {
             Found::Chat(chat) => Target::chat(&chat),
             Found::Thread(thread) => Target::thread(&thread),
-            Found::Linked(linked) => Target { place: place.clone(), title: linked.title, session: None, aimed: false },
+            Found::Linked(linked) => Target { place: place.clone(), title: linked.title, session: None, checkout: None },
         })
     }
 
@@ -500,7 +508,7 @@ pub async fn reports(State(state): State<AppState>, Param(chat): Param<String>) 
     let destination = format!("{}:{}", text(&destination.kind), destination.id);
     let mut reports = state.automations.read(move |db| {
         let mut reports = db.prepare_cached("
-            SELECT o.automation, o.id AS occurrence, r.steps, d.finished, d.session, d.after,
+            SELECT o.automation, o.id AS occurrence, o.event, r.steps, d.finished, d.session, d.after,
                 (SELECT evidence FROM attempts WHERE occurrence = o.id AND evidence IS NOT NULL ORDER BY step = 0 AND json_extract(r.steps, '$[0].kind') = 'logic' DESC, step DESC LIMIT 1) AS evidence FROM deliveries d JOIN occurrences o ON o.id = d.occurrence
             JOIN revisions r ON r.automation = o.automation AND r.revision = o.revision
             WHERE d.target IS NOT NULL AND d.outcome = 'succeeded' AND (d.destination = ?1 AND (?2 OR d.session IS NULL) OR d.session = ?3 AND d.destination LIKE 'chat:%')
@@ -508,10 +516,12 @@ pub async fn reports(State(state): State<AppState>, Param(chat): Param<String>) 
         reports.query_map(params![destination, thread.is_some(), session, REPORTS], |row| {
             let steps: Vec<Step> = stored(row, "steps")?;
             let evidence: Option<String> = row.get("evidence")?;
-            let title = matches!(steps[0], Step::Analysis(_)).then(|| label(&steps));
-            let text = match &title {
-                Some(_) => evidence.unwrap_or_default(),
-                None => std::iter::once(label(&steps)).chain(evidence).collect::<Vec<_>>().join("\n\n"),
+            let mut name = label(&steps);
+            if let Some(event) = row.get::<_, Option<String>>("event")?.map(|_| stored::<Happened>(row, "event")).transpose()? { name = format!("{name}: {}", event.told()); }
+            let (title, text) = if matches!(steps[0], Step::Analysis(_)) {
+                (Some(name), evidence.unwrap_or_default())
+            } else {
+                (None, std::iter::once(name).chain(evidence).collect::<Vec<_>>().join("\n\n"))
             };
             Ok(Report {
                 automation: row.get("automation")?, occurrence: row.get("occurrence")?, at: row.get("finished")?, after: row.get("after")?,

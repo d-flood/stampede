@@ -13,7 +13,7 @@
 	import TextArea from '#lib/ui/TextArea.svelte';
 	import { onMount, untrack } from 'svelte';
 
-	let { open = $bindable(false), device, thread, chat, defaultRig }: { open?: boolean; device: Device; thread: Thread; /** Its Chat, unless its last Session can't open. */ chat?: Chat; defaultRig: string } = $props();
+	let { open = $bindable(false), device, thread, chat, defaultRig, divert }: { open?: boolean; device: Device; thread: Thread; /** Its Chat, unless its last Session can't open. */ chat?: Chat; defaultRig: string; divert?(thread: Thread, proceed: () => void): boolean } = $props();
 
 	const STARTS: { value: Began; label: string }[] = [{ value: 'handoff', label: 'Handoff' }, { value: 'clean', label: 'Clean start' }];
 	const id = $props.id();
@@ -83,9 +83,9 @@
 		if (source) device.send({ type: 'chat.handoff.cancel', chatId: source });
 	}
 
-	function start(event: SubmitEvent) {
-		event.preventDefault();
-		if (!ready) return;
+	function start(event?: SubmitEvent) {
+		event?.preventDefault();
+		if (!ready || (began === 'handoff' && divert?.(thread, start))) return;
 		error = '';
 		starting = true;
 		device.send({ type: 'thread.renew', threadId: thread.id, chatId: reviewed, rig, handoff: began === 'handoff' ? text : undefined });

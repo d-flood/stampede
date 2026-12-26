@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { chatDraft, home, settleDraft, type ChatDraft } from '#lib/assistants.svelte.ts';
+	import { assistantOfThread, chatDraft, settleDraft, type ChatDraft } from '#lib/assistants.svelte.ts';
 	import { agentNames, rigs, runsOn } from '#lib/config.svelte.ts';
 	import type { Chat } from '#lib/device.svelte.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
@@ -13,7 +13,7 @@
 	import TextArea from '#lib/ui/TextArea.svelte';
 	import NotePencil from '~icons/ph/note-pencil';
 
-	let { draftId, title, active = true, chats = [], onchat }: { draftId: string; title: string; active?: boolean; chats?: Chat[]; onchat?(chat: Chat): void } = $props();
+	let { thread, draftId, title, active = true, chats = [], onchat }: { thread?: string; draftId: string; title: string; active?: boolean; chats?: Chat[]; onchat?(chat: Chat): void } = $props();
 
 	const id = $props.id();
 	const statuses = { open: 'Draft', opened: 'Opened', cancelled: 'Cancelled', withdrawn: 'Withdrawn' } as const;
@@ -24,12 +24,13 @@
 	let entering = $state(false);
 	let error = $state<string>();
 	let chosen = $state<string>();
+	const assistant = $derived(thread ? assistantOfThread(thread) : undefined);
 	const targets = $derived(rigs().filter(({ agent }) => runsOn(agent)));
-	const rig = $derived((targets.find(({ name }) => name === chosen) ?? targets.find(({ name }) => name === home()?.defaultRig) ?? targets[0])?.name ?? '');
+	const rig = $derived((targets.find(({ name }) => name === chosen) ?? targets.find(({ name }) => name === assistant?.defaultRig) ?? targets[0])?.name ?? '');
 	const text = $derived(edited ?? draft?.text ?? '');
 	const project = $derived(draft && basename(draft.path, hostInfo()));
 	const chat = $derived(draft?.chatId ? chats.find(({ id, closing }) => id === draft!.chatId && !closing) : undefined);
-	const changes = $derived(home()?.drafted);
+	const changes = $derived(assistant?.drafted ?? 0);
 
 	$effect(() => {
 		void changes;

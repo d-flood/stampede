@@ -148,7 +148,8 @@ pub mod tools {
     pub const STAGE_COMMAND: &str = include_str!("templates/tools/stage_command.md").trim_ascii_end();
     pub const SEARCH_PROJECT: &str = include_str!("templates/tools/search_project.md").trim_ascii_end();
     pub const PROJECT_AUTOMATION: &str = include_str!("templates/tools/project_automation.md").trim_ascii_end();
-    pub const HOME_PROJECTS: &str = include_str!("templates/tools/home_projects.md").trim_ascii_end();
+    pub const READ_PROJECTS: &str = include_str!("templates/tools/home_projects.md").trim_ascii_end();
+    pub const HOME_PROJECTS: &str = concat!(include_str!("templates/tools/home_projects.md"), "\n", include_str!("templates/tools/draft.md")).trim_ascii_end();
     pub const LINKED_CHATS: &str = include_str!("templates/tools/linked_chats.md").trim_ascii_end();
     pub const HOME_MEMORY: &str = include_str!("templates/tools/home_memory.md").trim_ascii_end();
     pub const ASSISTANT_INTEGRATIONS: &str = include_str!("templates/tools/assistant_integrations.md").trim_ascii_end();

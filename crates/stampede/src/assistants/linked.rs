@@ -613,15 +613,18 @@ fn aimed(state: &AppState, scope: &Scope) -> Option<target::Target> {
 async fn offer(state: &AppState, scope: &Scope, task: Task) -> Result<Value, String> {
     let (linked, text) = prepare(state, scope, aimed(state, scope).as_ref(), task).await?;
     let task = Task { project: linked.project, title: linked.title, text, rig: linked.rig, model: linked.model, effort: linked.effort };
-    let value = copies::offer(&copies::Task::Linked { path: linked.path, task });
+    let fingerprint = files::hash(target::text(linked.proof.as_ref().unwrap()).as_bytes());
+    let value = copies::offer(&copies::Task::Linked { path: linked.path, fingerprint, task });
     Ok(json!({ "content": [{ "type": "text", "text": value.to_string() }], "structuredContent": value, "isError": false }))
 }
 
 /// Starts what the user accepted from a Temporary Thread for an ordinary one, as if that had asked for it.
-pub async fn keep(state: &AppState, id: String, assistant: &Assistant, thread: &Thread, path: &str, task: Task) -> Result<(), String> {
+pub async fn keep(state: &AppState, id: String, assistant: &Assistant, thread: &Thread, path: &str, fingerprint: &str, task: Task) -> Result<(), String> {
     let scope = state.assistants.whole(assistant).await?;
     let (linked, text) = prepare(state, &scope, thread.target.as_ref(), task).await?;
-    if linked.path != path { return Err("That Project moved since you saw this. Ask again.".to_owned()); }
+    if linked.path != path || linked.proof.as_ref().is_none_or(|proof| files::hash(target::text(proof).as_bytes()) != fingerprint) {
+        return Err("That Project moved or changed since you saw this. Ask again.".to_owned());
+    }
     // One Device at a time, so that two can't both start it.
     let _opening = state.assistants.opening.lock().await;
     if state.assistants.consult(|db| db.query_row("SELECT EXISTS (SELECT 1 FROM linked_chats WHERE id = ?)", [&id], |row| row.get(0))).map_err(|error| error.to_string())? { return Err(copies::KEPT.to_owned()); }

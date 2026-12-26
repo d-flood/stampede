@@ -483,7 +483,8 @@ impl Turn {
                 *self.held = Some(Held { session, used: Instant::now() });
                 Some(tools)
             }
-            Some(held) if held.session.stale => match held.session.tools().await {
+            // A local server can queue a change notification while nobody reads its output.
+            Some(held) if matches!(held.session.wire, Wire::Local(_)) || held.session.stale => match held.session.tools().await {
                 Ok(tools) => Some(tools),
                 Err(fault) => {
                     *self.held = None;
@@ -497,10 +498,12 @@ impl Turn {
     }
 
     /// Calls a tool once. A failure closes the connection, and is never retried here.
-    pub async fn call(&mut self, name: &str, arguments: Value) -> Result<Result<Value, String>, Fault> {
+    pub async fn call(&mut self, name: &str, arguments: Value, meta: Option<Value>) -> Result<Result<Value, String>, Fault> {
         // Out of its slot, so a call dropped halfway takes the connection with it.
         let Some(mut held) = self.held.take() else { return Err(fault(Stage::Connection, "It isn't connected.")) };
-        let answer = held.session.request("tools/call", json!({ "name": name, "arguments": arguments }), CALL).await?;
+        let mut params = json!({ "name": name, "arguments": arguments });
+        if let Some(meta) = meta { params["_meta"] = meta; }
+        let answer = held.session.request("tools/call", params, CALL).await?;
         held.used = Instant::now();
         *self.held = Some(held);
         self.expire();

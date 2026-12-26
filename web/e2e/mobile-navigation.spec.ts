@@ -168,6 +168,7 @@ test('phone Tab strip switches without the keyboard and closes Tabs dragged up u
 });
 
 test('two Devices share one Home and each returns to its own Thread, apart from the Drawer', { tag: '@phone' }, async ({ page, context }) => {
+	test.slow();
 	const other = await context.newPage();
 	const devices = [page, other];
 	const drawer = (device: Page) => device.getByRole('region', { name: 'Drawer' });
@@ -201,6 +202,15 @@ test('two Devices share one Home and each returns to its own Thread, apart from 
 	await drawer(page).getByRole('button', { name: 'Fake Claude', exact: true }).click();
 	await send(page, 'One quick question');
 
+	let notification: URLSearchParams | undefined;
+	other.on('websocket', (socket) => socket.on('framereceived', ({ payload }) => {
+		if (typeof payload !== 'string') return;
+		const message: ServerMessage = JSON.parse(payload);
+		if (message.type !== 'hello') return;
+		const home = message.assistants?.find((assistant) => !assistant.project);
+		const tab = home?.threads.find((thread) => thread.title === 'Taxes')?.chatId;
+		if (home && tab) notification = new URLSearchParams({ project: 'assistant:' + home.id, tab });
+	}));
 	for (const [device, title, said] of [[page, 'Taxes', 'Find my receipts'], [other, 'General', 'Plan my week']] as const) {
 		await device.reload();
 		await openHome(device);
@@ -212,6 +222,10 @@ test('two Devices share one Home and each returns to its own Thread, apart from 
 	await page.getByRole('button', { name: 'Drawer', exact: true }).click();
 	await expect(drawer(page).getByRole('tab')).toHaveCount(1);
 	await expect(drawer(page).getByText('One quick question', { exact: true })).toBeVisible();
+
+	await other.goto('/?' + notification);
+	await expect(drawer(other).getByRole('tab', { selected: true })).toHaveText('Taxes');
+	await expect(drawer(other).getByText('Find my receipts', { exact: true })).toBeVisible();
 });
 
 test('the rail and the Drawer open the same Project assistant, without a Tab', { tag: '@phone' }, async ({ page }) => {

@@ -139,7 +139,7 @@ fn earlier(db: &Connection, assistant: &str) -> rusqlite::Result<HashMap<Session
     let mut sessions = db.prepare(&format!("
         SELECT s.agent, s.store, s.session_id, t.id, t.title, s.epoch, s.began IS 'handoff' FROM sessions s JOIN threads t ON t.id = s.thread
         WHERE t.assistant = ?1 AND t.temporary = 0 AND t.removed IS NULL AND NOT EXISTS (
-            SELECT 1 FROM evidence e JOIN exclusions x ON x.assistant = t.assistant AND {}
+            SELECT 1 FROM evidence e JOIN excluded_roots x ON x.assistant = t.assistant AND {}
             WHERE e.thread = t.id AND (s.epoch IS NULL OR e.epoch = s.epoch))", scope::within("e", "x.project", "x.path", "?2")))?;
     let rows = sessions.query_map(params![assistant, std::path::MAIN_SEPARATOR_STR], |row| {
         let earlier = Earlier { thread: row.get(3)?, title: row.get(4)?, epoch: row.get(5)?, handoff: row.get(6)? };
@@ -150,7 +150,7 @@ fn earlier(db: &Connection, assistant: &str) -> rusqlite::Result<HashMap<Session
 
 /// The messages whose facts the user forgot or has since corrected.
 fn spent(db: &Connection, assistant: &str) -> rusqlite::Result<HashSet<String>> {
-    let mut messages = db.prepare(&format!("SELECT message FROM forgotten_evidence WHERE assistant = ?1 UNION SELECT e.message FROM {}", memory::CORRECTED))?;
+    let mut messages = db.prepare(&format!("SELECT message FROM forgotten_evidence WHERE assistant = ?1 AND NOT automatic_only UNION SELECT e.message FROM {}", memory::CORRECTED))?;
     messages.query_map([assistant], |row| row.get(0))?.collect()
 }
 

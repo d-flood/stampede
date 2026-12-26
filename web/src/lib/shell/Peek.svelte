@@ -45,6 +45,7 @@
 	onMount(() => heldDevice.listen({ message: (message) => message.type === 'chat.resolved' && message.chatId === id && onclose() }));
 
 	let card = $state<HTMLElement>();
+	let composer = $state<Composer>();
 	const Logo = $derived(logos[chat.agent]);
 	const agent = $derived(chat.agent === 'claude-code' ? 'Claude' : agentNames[chat.agent]);
 	const live = $derived(device.connection === 'connected');
@@ -70,7 +71,7 @@
 
 	function reply(text: string) {
 		if (!text.trim() || !live) return false;
-		if (divert?.(() => reply(text))) return false;
+		if (divert?.(() => reply(text) && composer?.clear())) return false;
 		heldDevice.send({ type: 'chat.send', chatId: id, text, queue: false });
 		onclose();
 		return true;
@@ -115,7 +116,7 @@
 		{:else if chat.status !== 'done'}
 			<Activity status={chat.status} activity={chat.activity} />
 		{:else if !chat.dormant}
-			<Composer id="peek:{chat.id}" placeholder="Reply to {agent}" clips={false} line disabled={!live} onsend={reply}>
+			<Composer bind:this={composer} id="peek:{chat.id}" placeholder="Reply to {agent}" clips={false} line disabled={!live} onsend={reply}>
 				{#snippet actions(text, clear)}
 					<Button variant="primary" round aria-label="Send" disabled={!text.trim() || !live} onmousedown={(event) => event.preventDefault()} onclick={() => reply(text) && clear()}><ArrowUp /></Button>
 				{/snippet}

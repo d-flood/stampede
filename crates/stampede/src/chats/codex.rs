@@ -838,12 +838,12 @@ fn readings(snapshot: &Value) -> Vec<Reading> {
 struct ChatTools {
     chat_id: String,
     routing: String,
-    errand: bool,
+    errand: Option<super::errand::Errand>,
 }
 
 impl ChatTools {
     fn new(chat: &Chat) -> Self {
-        Self { chat_id: chat.id.clone(), routing: html::routing(chat), errand: chat.errand.is_some() }
+        Self { chat_id: chat.id.clone(), routing: html::routing(chat), errand: chat.errand.clone() }
     }
 
     async fn connect(&self, data_dir: &Path, cwd: &Path, env: &BTreeMap<String, String>) -> io::Result<(Connection, Child, Value)> {
@@ -853,13 +853,17 @@ impl ChatTools {
         if !instructions.is_empty() { instructions.push_str("\n\n"); }
         instructions.push_str(&self.routing);
         let mut params = json!({ "cwd": cwd, "config": tool_config(data_dir, &self.chat_id, env), "developerInstructions": instructions });
-        if self.errand { confine(&mut params, &config); }
+        if let Some(errand) = &self.errand { confine(&mut params, &config, errand.alone); }
         Ok((connection, proxy, params))
     }
 }
 
 /// Leaves a thread nothing but Stampede's own tools: no directory to work in, no server or plugin of the user's, and no tool that acts.
-fn confine(params: &mut Value, config: &Value) {
+fn confine(params: &mut Value, config: &Value, alone: bool) {
+    if alone {
+        params["config"]["mcp_servers.stampede_chat"]["enabled"] = json!(false);
+        params["config"]["tools.update_plan"]["enabled"] = json!(false);
+    }
     params["environments"] = json!([]);
     params["config"]["web_search"] = json!("disabled");
     for feature in ["apps", "plugins", "hooks", "shell_tool", "multi_agent", "image_generation", "browser_use", "browser_use_external", "computer_use", "goals", "tool_suggest"] {

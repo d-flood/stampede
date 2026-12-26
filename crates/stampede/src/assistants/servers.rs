@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Assistants, credentials::{Credential, Storage}, integrations::{self, ALTERED, CHANGED, DISABLED, Integration, Material, Revision, deceptive, stored, text}, now, private_dir, runtimes::Runtime, scope};
+use super::{Assistants, calls::Pinned, credentials::{Credential, Storage}, integrations::{self, ALTERED, CHANGED, DISABLED, Integration, Material, Revision, deceptive, stored, text}, now, private_dir, runtimes::Runtime, scope};
 use crate::{AppState, chats::{Chat, tool_reply}, files::{self, Failure}, holder::Owner, mcp_client::{Client, Credentials, Endpoint, Fault, Stage, Tool, Turn, fault}};
 
 const ARGUMENTS_BYTES: usize = 64 * 1024;
@@ -37,12 +37,14 @@ impl Address {
         if program.is_empty() || !named.is_absolute() && named.components().count() != 1 { return Err("Provide the server's `program` as a name on PATH or an absolute path.".to_owned()); }
         if arguments.len() > 64 || arguments.iter().any(|argument| argument.len() > 4096) { return Err("Provide at most 64 `arguments` of up to 4 KiB.".to_owned()); }
         if arguments.iter().chain([&program]).any(|text| text.chars().any(|ch| deceptive(ch) || ch == '\n')) { return Err("The command contains line breaks, or hidden or direction-changing characters. Remove them.".to_owned()); }
+        let program = match integrations::program(&program) {
+            Some(found) => std::path::absolute(found).map_err(|error| error.to_string())?.to_string_lossy().into_owned(),
+            None => program,
+        };
         let mut files = BTreeMap::new();
         for path in arguments.iter().chain([&program]).filter(|path| Path::new(path).is_absolute() && Path::new(path).is_file()) {
             files.insert(path.clone(), digest(Path::new(path)).map_err(|error| format!("Cannot read {path}: {error}"))?);
         }
-        // Naming where it was found keeps a later PATH from choosing another.
-        let program = integrations::program(&program).map_or(program, |found| found.to_string_lossy().into_owned());
         Ok(Self::Stdio { program, arguments, files })
     }
 
@@ -63,6 +65,10 @@ impl Address {
             Self::Http { .. } => None,
         }
     }
+}
+
+pub(super) fn altered(path: &Path) -> Fault {
+    Fault { altered: true, ..fault(Stage::Installation, format!("{} changed or disappeared since you reviewed it. Restore it and check again, or ask for a new version.", path.display())) }
 }
 
 pub(super) fn digest(path: &Path) -> io::Result<String> {
@@ -256,6 +262,10 @@ pub(super) fn in_use(db: &Connection, id: &str, revision: i64) -> rusqlite::Resu
     db.query_row("SELECT 1 FROM integrations WHERE id = ? AND active = ?", params![id, revision], |_| Ok(())).optional().map(|row| row.is_some())
 }
 
+pub(super) fn available(db: &Connection, id: &str, revision: i64) -> rusqlite::Result<bool> {
+    db.query_row("SELECT EXISTS (SELECT 1 FROM integrations i JOIN assistants a ON a.id = i.assistant WHERE i.id = ? AND i.active = ? AND NOT i.disabled AND a.enabled)", params![id, revision], |row| row.get(0))
+}
+
 fn disabled(db: &Connection, id: &str) -> rusqlite::Result<bool> {
     db.query_row("SELECT disabled FROM integrations WHERE id = ?", [id], |row| row.get(0))
 }
@@ -364,7 +374,8 @@ impl Assistants {
 
     /// Connects to a server if it isn't connected, and saves what came of it. Fails without a fault if that couldn't be saved.
     async fn reach(self: &Arc<Self>, turn: &mut Turn, integration: &Integration, active: &Revision, anew: bool) -> Result<(), Option<Fault>> {
-        let reached = turn.connect(self.endpoint(integration, active), anew).await;
+        self.check_active(integration, active).map_err(Some)?;
+        let reached = turn.connect(self.endpoint(integration, active, None), anew).await;
         self.reached(integration, active, reached).await
     }
 
@@ -404,11 +415,19 @@ impl Assistants {
         Ok(())
     }
 
+    pub(super) fn check_active(&self, integration: &Integration, active: &Revision) -> Result<(), Fault> {
+        if !available(&self.db.lock().unwrap(), &integration.id, active.revision).map_err(|error| fault(Stage::Installation, error))? {
+            return Err(fault(Stage::Installation, "This integration or its Assistant is no longer active."));
+        }
+        Ok(())
+    }
+
     /// How to reach a server, once everything the user reviewed of it is still as it was and it has all it needs.
-    pub(super) async fn endpoint(self: &Arc<Self>, integration: &Integration, active: &Revision) -> Result<(Endpoint, Credentials), Fault> {
+    pub(super) async fn endpoint(self: &Arc<Self>, integration: &Integration, active: &Revision, approved: Option<&Pinned>) -> Result<(Endpoint, Credentials), Fault> {
         let missing = |reason: String| fault(Stage::Installation, reason);
         let content = self.intact(integration, active).ok_or_else(|| Fault { altered: true, ..missing(ALTERED.to_owned()) })?;
-        let (program, folders) = self.ready(integration, active, &content).await?;
+        let (program, folders) = self.ready(integration, active, &content, approved).await?;
+        let credentials = self.recall(integration, active).await.map_err(|reason| fault(Stage::Credentials, reason))?;
         let (assistants, prepared, revision) = (Arc::clone(self), integration.clone(), active.clone());
         let endpoint = tokio::task::spawn_blocking(move || {
             let missing = |reason: String| fault(Stage::Installation, reason);
@@ -418,7 +437,7 @@ impl Assistants {
             private_dir(&cwd).map_err(failed)?;
             let program = program.ok_or_else(|| missing("This Host doesn't have the program that starts it.".to_owned()));
             if let Some(interpreter) = interpreter {
-                let copy = interpreter.copy(content.as_bytes()).map_err(failed)?;
+                let copy = interpreter.copy(&assistants.integration_dir(&prepared.assistant, &prepared.id), content.as_bytes()).map_err(failed)?;
                 let arguments = interpreter.flags().iter().map(|flag| (*flag).to_owned()).chain([copy.to_string_lossy().into_owned()]).collect();
                 return Ok(Endpoint::Local { program: program?, arguments, cwd, folders, copy: Some(copy) });
             }
@@ -426,13 +445,13 @@ impl Assistants {
                 Address::Http { url } => Ok(Endpoint::Remote(Url::parse(&url).map_err(|error| missing(error.to_string()))?)),
                 Address::Stdio { arguments, files, .. } => {
                     if let Some((path, _)) = files.iter().find(|(path, reviewed)| digest(Path::new(path)).ok().as_ref() != Some(reviewed)) {
-                        return Err(Fault { altered: true, ..missing(format!("{path} changed or disappeared since you reviewed it. Restore it and check again, or ask Home for a new version.")) });
+                        return Err(altered(Path::new(path)));
                     }
                     Ok(Endpoint::Local { program: program?, arguments, cwd, folders, copy: None })
                 }
             }
         }).await.map_err(|error| fault(Stage::Installation, error))??;
-        let credentials = self.recall(integration, active).await.map_err(|reason| fault(Stage::Credentials, reason))?;
+        self.check_active(integration, active)?;
         Ok((endpoint, credentials))
     }
 
@@ -509,7 +528,7 @@ async fn answer(state: &AppState, chat: Chat, arguments: Value) -> Result<Value,
     allowed()?;
     assistants.reach(&mut turn, &integration, &active, false).await.map_err(|fault| fault.as_ref().map_or("Stampede couldn't save that server's condition.".to_owned(), unusable))?;
     allowed()?;
-    match turn.call(&asked.tool, arguments).await {
+    match turn.call(&asked.tool, arguments, None).await {
         Ok(Ok(result)) => {
             let result = bounded(&result);
             if result["isError"] == false && let Err(error) = assistants.used(&integration.id, active.revision, chat.rig).await { eprintln!("cannot record an MCP server's use: {error}"); }

@@ -55,7 +55,7 @@
 							<span class="name" id="{id}-{project.id}">{name}</span>
 							<small id="{id}-{project.id}-path">{project.path}{project.open ? '' : ' · Closed'}</small>
 							{#if project.within}
-								<small>Off because it’s inside {basename(project.within, hostInfo())}</small>
+								<small>Covered by the exclusion for {basename(project.within, hostInfo())}</small>
 							{:else if held.length}
 								<InlineWarning>{held.map(({ title }) => `“${title}”`).join(', ')} may still mention it. Stampede can’t take back what an Agent already read; a new Session with a clean start won’t have it.</InlineWarning>
 							{/if}

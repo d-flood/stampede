@@ -351,6 +351,18 @@ async fn an_approved_call_is_made_once_by_the_host_alone() {
 }
 
 #[tokio::test]
+async fn changing_a_call_cannot_redirect_the_answer_already_on_its_way() {
+    let server = start("delivery", NINE - 60 * MINUTE).await;
+    let (_, home, lamp, remote) = lit(&server).await;
+    let id = arrange(&server, &home, glow(&lamp, "09:00", json!("porch"))).await;
+    stalled(&remote, "tools/call", || set_clock(server.root.path(), NINE)).await;
+    let proposed = call(&server, &home, json!({ "action": "propose", "automation": id, "in_minutes": 30, "deliver_to": "this_chat" })).await;
+    assert_eq!(proposed["isError"], false, "{proposed}");
+    remote.lock().unwrap().stalls = None;
+    assert_eq!(fired(&server, &id, "succeeded").await["deliveries"], json!([]));
+}
+
+#[tokio::test]
 async fn nothing_but_what_the_user_approved_is_ever_called() {
     let server = start("calls", NINE - 60 * MINUTE).await;
     let root = server.root.path().to_owned();
@@ -492,7 +504,10 @@ async fn den(shared: Arc<Mutex<Den>>, body: String) -> Response {
                 let mut den = shared.lock().unwrap();
                 let at = json!(jiff::Timestamp::from_millisecond(den.now()).unwrap().to_string());
                 let fault = den.desks.values().find(|desk| desk.login["id"] == login).map_or("", |desk| desk.fault);
-                if !fault.contains("unrecorded") { den.receipts.push(json!({ "login": { "id": login }, if tool == "warn" { "displayed_at" } else { "signed_out_at" }: at })); }
+                if !fault.contains("unrecorded") {
+                    let receipt = &message["params"]["_meta"]["stampede/receipt"];
+                    den.receipts.push(json!({ "receipt": receipt, "login": { "id": login }, if tool == "warn" { "displayed_at" } else { "signed_out_at" }: at }));
+                }
                 (fault, at)
             };
             if tool == "warn" { hold(|den| den.mute == Some("warn")).await; } else { hold(|den| den.mute == Some("sign_out")).await; }
@@ -661,6 +676,10 @@ async fn a_warning_that_goes_wrong_never_signs_anyone_out_and_says_why() {
     ].into_iter().enumerate() {
         let at = NINE + (hour as i64 + 1) * 60 * MINUTE;
         den.lock().unwrap().sign_in(name, &format!("{name}-1"), fault);
+        if name == "doubted" {
+            let old = jiff::Timestamp::from_millisecond(at - MINUTE).unwrap().to_string();
+            den.lock().unwrap().receipts.push(json!({ "login": { "id": "doubted-1" }, "displayed_at": old, "receipt": "earlier-warning" }));
+        }
         let id = arrange(&server, &home, bedtime(&id, name, &format!("{}:00", hour + 10))).await;
         if step != "warn" {
             set_clock(&root, at);
@@ -796,7 +815,7 @@ async fn logic_acts_only_on_change_and_only_through_what_was_approved() {
     assert!(killed.unwrap().status.success());
     den.lock().unwrap().mute = None;
     let died = ran(&server, &followed, 3, "failed").await;
-    assert!(died["steps"][0]["error"].as_str().unwrap().starts_with("The sandbox stopped unexpectedly"), "{died}");
+    assert!(died["steps"][0]["error"].as_str().unwrap().starts_with("Logic stopped unexpectedly"), "{died}");
     assert_eq!((&died["steps"].as_array().unwrap().last().unwrap()["outcome"], get(&server, &followed).await["state"].clone()), (&json!("succeeded"), json!(["ann"])));
 
     // Repeating it keeps what it remembers, and a Host that stops before it hears back never makes that call again.
@@ -954,6 +973,13 @@ async fn recurring_rules_keep_their_wall_clock_and_phase_through_clock_changes_a
     server.restart().await;
     linger().await;
     assert_eq!((told(&server, &repeated).await, get(&server, &repeated).await["nextDue"].clone()), (vec![sent(twice, 0)], json!(ny("2030-11-10T01:30"))));
+
+    server.stop().await;
+    rusqlite::Connection::open(root.join("data/automations/automations.sqlite")).unwrap().execute(
+        "UPDATE automations SET status = 'paused', next_due = NULL, held = 'This Host can no longer tell the time in America/New_York.' WHERE id = ?", [&repeated]).unwrap();
+    server.restart().await;
+    act(&server, &repeated, json!({ "action": "resume", "revision": 1 })).await.unwrap();
+    assert_eq!(get(&server, &repeated).await["nextDue"], ny("2030-11-10T01:30"));
 }
 
 #[tokio::test]
@@ -982,6 +1008,17 @@ async fn a_recurring_call_never_overlaps_itself_or_repeats_one_the_host_lost() {
     history(&server, &id, |items| items.len() == 3 && items[0]["outcome"] == "uncertain").await;
     let shown = get(&server, &id).await;
     assert_eq!((calls(&remote), &shown["status"], &shown["nextDue"]), (3, &json!("scheduled"), &json!(NINE + 50 * MINUTE)));
+
+    stalled(&remote, "tools/call", || set_clock(&root, NINE + 50 * MINUTE)).await;
+    let assistant = format!("http://127.0.0.1:{}/api/assistants/{}", server.port, shown["assistant"].as_str().unwrap());
+    let off = format!("{assistant}/off");
+    let preview: Value = serde_json::from_str(&reqwest::get(&off).await.unwrap().text().await.unwrap()).unwrap();
+    let client = reqwest::Client::new();
+    answered(client.post(&off), json!({ "token": preview["token"] })).await.unwrap();
+    answered(client.post(format!("{assistant}/on")), Value::Null).await.unwrap();
+    remote.lock().unwrap().stalls = None;
+    history(&server, &id, |items| items.len() == 4 && items[0]["outcome"] == "succeeded").await;
+    assert_eq!(get(&server, &id).await["status"], "paused");
 }
 
 /// Waits until a rule has been set off `count` times, and says by what, latest first.
@@ -1010,6 +1047,7 @@ async fn events_set_off_only_the_rules_that_wait_for_them_and_each_once() {
     };
     let waits = ask(json!({ "event": "chat_waiting" }), true).await;
     let finishes = ask(json!({ "event": "turn_finished", "chat": "this" }), true).await;
+    let reported = arrange(&lp.server, &chat, json!({ "action": "propose", "message": "Look", "when": { "event": "chat_waiting" }, "deliver_to": "this_chat" })).await;
     let runs = ask(json!({ "event": "run_finished" }), true).await;
     let merges = ask(json!({ "event": "ticket_merged", "epic": "work", "ticket": 1 }), true).await;
     let unapproved = ask(json!({ "event": "chat_waiting" }), false).await;
@@ -1024,6 +1062,8 @@ async fn events_set_off_only_the_rules_that_wait_for_them_and_each_once() {
     assert_eq!(set_off(&lp.server, &waits, 1).await, ["“Make the file” is waiting for you"]);
     let notice = timeout(Duration::from_secs(10), async { loop { let (_, notice) = pushed(&mut pushes).await; if notice["automationId"] == json!(waits) { break notice; } } }).await.unwrap();
     assert_eq!(notice["label"], "Look: “Make the file” is waiting for you");
+    history(&lp.server, &reported, |items| !items.is_empty() && items[0]["deliveries"][0]["outcome"] == "succeeded").await;
+    assert_eq!(get(&lp.server, &format!("reports/{chat}")).await[0]["text"], notice["label"]);
     assert_eq!(get(&lp.server, &finishes).await["occurrences"], 0);
     control(&mut lp.socket, json!({ "type": "chat.answer", "chatId": chat, "requestId": request, "answer": { "allow": true } })).await;
     assert_eq!(set_off(&lp.server, &finishes, 1).await, ["“Make the file” finished a turn"]);
@@ -1087,7 +1127,15 @@ async fn what_a_rule_sets_off_cannot_keep_setting_it_off() {
     let stopped = until(&server, &echo, |shown| shown["status"] == "paused").await;
     assert_eq!((&stopped["held"], &stopped["occurrences"], calls(&remote)), (&json!("This started 10 times within an hour, so what it does may be setting it off."), &json!(10), 10));
     exclude(&server, &project, true).await;
-    assert_eq!(act(&server, &echo, json!({ "action": "resume", "revision": 1 })).await, Err("You excluded home from Home.".into()));
+    let resume = json!({ "action": "resume", "revision": 1 });
+    assert_eq!(act(&server, &echo, resume.clone()).await, Err("You excluded home from Home.".into()));
+    exclude(&server, &project, false).await;
+    act(&server, &echo, resume).await.unwrap();
+    turn(&mut socket).await;
+    let next = until(&server, &echo, |shown| shown["status"] == "paused" || shown["occurrences"] == 11).await;
+    assert_eq!(next["status"], "scheduled");
+    set_off(&server, &echo, 11).await;
+    assert_eq!(calls(&remote), 11);
 }
 
 /// A Session as its Agent would have kept it, last active `at`.

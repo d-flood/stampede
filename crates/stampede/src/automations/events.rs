@@ -180,7 +180,7 @@ pub fn arm(db: &Transaction, id: &str, trigger: &Trigger, epics: &epics::Epics) 
         _ => (None, None),
     };
     disarm(db, id)?;
-    db.execute("UPDATE automations SET armed = ?, marks = ? WHERE id = ?", params![armed, marks, id]).map(|_| ())
+    db.execute("UPDATE automations SET armed = ?, marks = ?, armed_after = (SELECT COALESCE(MAX(id), 0) FROM occurrences) WHERE id = ?", params![armed, marks, id]).map(|_| ())
 }
 
 /// Forgets the events a rule heard of and hasn't acted on.
@@ -326,7 +326,8 @@ pub fn start(db: &Transaction, assistants: &Assistants, known: &[Known], push: &
         waiting.retain(|event| !event.gap && admits(assistants, known, &rule.belongs, event));
         let Some(event) = waiting.pop() else { continue };
         if rule.works() {
-            let recent: i64 = db.query_row("SELECT COUNT(*) FROM occurrences WHERE automation = ? AND cause = 'event' AND outcome != 'missed' AND started > ?", params![rule.id, now - 60 * MINUTE], |row| row.get(0))?;
+            let recent: i64 = db.query_row("SELECT COUNT(*) FROM occurrences WHERE automation = ?1 AND cause = 'event' AND outcome != 'missed'
+                AND started > ?2 AND id > (SELECT armed_after FROM automations WHERE id = ?1)", params![rule.id, now - 60 * MINUTE], |row| row.get(0))?;
             if recent >= BURST {
                 hold(db, &rule, &Barred { reason: LOOPING.to_owned(), stale: false })?;
                 continue;

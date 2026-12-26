@@ -66,7 +66,7 @@ impl Assistants {
         };
         let cut = self.chats.cut_short(&chat.id).or_else(|| linked.unfinished.clone().filter(|_| chat.dormant));
         if self.chats.engaged(&chat.id) || !self.chats.idle(&chat.id) && cut.is_none() { return None; }
-        if !chat.dormant && chat.called != Some((Status::Done, chat.status_since)) { return None; }
+        if !chat.dormant && chat.called.is_some_and(|called| called != (Status::Done, chat.status_since)) { return None; }
         let how = if scope.is_some_and(|scope| !reaches(scope, &chat)) { "moved or excluded, so you can't read or direct it: incomplete".to_owned() }
             else if let Some(why) = cut { format!("stopped with its work incomplete: {why}") }
             else { "turn ended".to_owned() };
@@ -96,9 +96,10 @@ impl Assistants {
     /// Asks each Thread's Agent for the summaries whose Linked Chats have all settled.
     pub(super) async fn conclude_summaries(self: &Arc<Self>, assistant: &Assistant) -> io::Result<()> {
         for thread in &assistant.threads {
-            let Some(summary) = thread.summaries.iter().find(|summary| !summary.uncertain) else { continue };
-            let group: Vec<_> = assistant.threads.iter().flat_map(|thread| &thread.linked).filter(|linked| summary.linked.contains(&linked.id)).collect();
-            if group.iter().any(|linked| self.settled(None, linked).is_none()) { continue; }
+            let Some((summary, group)) = thread.summaries.iter().filter(|summary| !summary.uncertain).find_map(|summary| {
+                let group: Vec<_> = assistant.threads.iter().flat_map(|thread| &thread.linked).filter(|linked| summary.linked.contains(&linked.id)).collect();
+                group.iter().all(|linked| self.settled(None, linked).is_some()).then_some((summary, group))
+            }) else { continue };
             let Ok(scope) = self.whole(assistant).await else { continue };
             let settled: Option<Vec<_>> = group.into_iter().map(|linked| Some((linked, self.settled(Some(&scope), linked)?))).collect();
             if let Some(settled) = settled { self.ask_summary(thread, summary, &settled).await?; }

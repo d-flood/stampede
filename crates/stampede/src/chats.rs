@@ -1813,8 +1813,18 @@ impl Chats {
     pub fn said(&self, id: &str, skipped: usize, matches: impl Fn(&str) -> bool) -> Option<String> {
         let entry = self.get(id)?;
         let transcript = entry.transcript.lock().unwrap();
-        let said = transcript.items.iter().filter_map(|item| if let Item::User { text, .. } = item { Some(text) } else { None }).skip(skipped);
-        said.filter(|text| matches(text)).last().cloned()
+        let said = transcript.items.iter().filter_map(|item| match item {
+            Item::User { text, template, .. } => Some((text, template.as_deref())),
+            _ => None,
+        }).skip(skipped);
+        said.filter_map(|(text, template)| {
+            if matches!(template, Some("directed" | "summary")) { return None; }
+            if matches!(template, Some("continued" | "render-errors")) {
+                let typed = templates::typed(text, template);
+                if typed.starts_with("/directed ") || typed.starts_with("/summary ") { return None; }
+            }
+            matches(text).then_some(text)
+        }).last().cloned()
     }
 
     /// A Dormant Chat and the transcript it shows.

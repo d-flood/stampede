@@ -404,7 +404,7 @@
 	{:else if item.kind === 'automation'}
 		<AutomationItem id={item.id} message={item.message} {active} inChat />
 	{:else if item.kind === 'draft'}
-		<ChatDraft draftId={item.id} title={item.title} {active} {chats} {onchat} />
+		<ChatDraft {thread} draftId={item.id} title={item.title} {active} {chats} {onchat} />
 	{:else if item.kind === 'linked'}
 		<LinkedChat linkedId={item.id} title={item.title} {active} {chats} {onchat} {onsource} />
 	{:else if item.kind === 'copy'}

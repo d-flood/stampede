@@ -229,6 +229,13 @@ pub(super) struct Fact {
 }
 
 impl Fact {
+    fn check_project(&self, project: Option<&Known>) -> rusqlite::Result<()> {
+        if let Some(project) = project && !self.project.as_ref().is_some_and(|about| about.id == project.owner() && about.path == project.path) {
+            return refuse("A correction can't change a memory's Project. Save a separate memory for that Project.");
+        }
+        Ok(())
+    }
+
     fn size(&self) -> usize {
         self.content.chars().count().max(LEAST_CHARS)
     }
@@ -247,9 +254,9 @@ impl Fact {
 pub(super) fn facts(db: &Connection, assistant: &str) -> rusqlite::Result<Vec<Fact>> {
     let mut query = db.prepare_cached(&format!("
         SELECT f.id, f.revision, f.pinned, f.project, f.path, f.created, c.content, c.category, c.importance, c.origin, c.created,
-            EXISTS (SELECT 1 FROM exclusions e WHERE e.assistant = f.assistant AND {}),
+            EXISTS (SELECT 1 FROM excluded_roots e WHERE e.assistant = f.assistant AND {}),
             c.origin = 'inferred' AND EXISTS (
-                SELECT 1 FROM fact_evidence w JOIN evidence s ON s.thread = w.thread AND s.epoch = w.epoch JOIN exclusions e ON e.assistant = f.assistant AND {}
+                SELECT 1 FROM fact_evidence w JOIN evidence s ON s.thread = w.thread AND s.epoch = w.epoch JOIN excluded_roots e ON e.assistant = f.assistant AND {}
                 WHERE w.fact = f.id AND w.revision >= c.revision)
         FROM facts f JOIN fact_contents c ON c.fact = f.id AND c.superseded IS NULL
         WHERE f.assistant = ?1 AND f.status = 'active' ORDER BY f.pinned DESC, c.importance DESC, c.created DESC, f.rowid DESC", scope::within("f", "e.project", "e.path", "?2"), scope::within("s", "e.project", "e.path", "?2")))?;
@@ -298,6 +305,7 @@ pub(super) fn squash(text: &str) -> String {
 pub(super) fn checked(text: &str) -> Result<String, String> {
     if text.chars().any(|ch| deceptive(ch) && !ch.is_whitespace()) { return Err("A memory can't contain hidden or direction-changing characters.".to_owned()); }
     let text = squash(text);
+    if let Some(reason) = learning::barred(&text) { return Err(reason.to_owned()); }
     match text.chars().count() {
         0 => Err("A memory needs some text.".to_owned()),
         // The comment markers would end the id that follows it in MEMORY.md.
@@ -336,10 +344,11 @@ fn vouch(db: &Transaction, fact: &Fact, origin: Origin) -> rusqlite::Result<i64>
 }
 
 /// Refuses evidence the user has already dealt with by forgetting or correcting what it led to, however it comes up again.
-pub(super) fn fresh(db: &Transaction, assistant: &str, evidence: &Evidence) -> rusqlite::Result<()> {
+pub(super) fn fresh(db: &Transaction, assistant: &str, evidence: &Evidence, explicit: bool) -> rusqlite::Result<()> {
     if evidence.message.is_empty() { return Ok(()); }
     let spent = |rest: &str| db.query_row(&format!("SELECT EXISTS (SELECT 1 FROM {rest} AND e.message = ?2)"), [assistant, &evidence.message], |row| row.get::<_, bool>(0));
-    if spent("forgotten_evidence e WHERE e.assistant = ?1")? { return refuse(FORGOTTEN); }
+    let forgotten = if explicit { "forgotten_evidence e WHERE e.assistant = ?1 AND NOT e.automatic_only" } else { "forgotten_evidence e WHERE e.assistant = ?1" };
+    if spent(forgotten)? { return refuse(FORGOTTEN); }
     if spent(CORRECTED)? { return refuse(SUPERSEDED); }
     Ok(())
 }
@@ -347,6 +356,7 @@ pub(super) fn fresh(db: &Transaction, assistant: &str, evidence: &Evidence) -> r
 /// Saves a fact, and gives its id and revision. One already known only gains the evidence, and gives no revision to undo.
 fn remember(db: &Transaction, assistant: &str, note: Note, evidence: Option<&Evidence>) -> rusqlite::Result<(String, Option<i64>)> {
     if let Some(known) = facts(db, assistant)?.into_iter().find(|fact| fact.says(&note.content)) {
+        known.check_project(note.project.as_ref())?;
         let revision = if note.origin > known.origin { vouch(db, &known, note.origin)? } else { known.revision };
         witness(db, &known.id, revision, evidence)?;
         return Ok((known.id, None));
@@ -384,21 +394,21 @@ fn advance(db: &Transaction, fact: &Fact) -> rusqlite::Result<i64> {
 
 /// Keeps pins within core memory, which nothing else may push them out of.
 fn fits(db: &Transaction, assistant: &str) -> rusqlite::Result<()> {
-    if facts(db, assistant)?.iter().any(|fact| fact.pinned && !fact.core && !fact.withheld) { return refuse(FULL); }
+    if facts(db, assistant)?.iter().filter(|fact| fact.pinned).map(Fact::size).sum::<usize>() > CORE_CHARS { return refuse(FULL); }
     Ok(())
 }
 
 /// Puts new text in place of what a fact says, which stays on record as superseded.
 pub(super) fn correct(db: &Transaction, assistant: &str, id: &str, revision: i64, content: &str, origin: Origin, evidence: Option<&Evidence>) -> rusqlite::Result<i64> {
     let fact = seen(db, assistant, id, revision)?;
-    if fact.content == content { return if origin > fact.origin { vouch(db, &fact, origin) } else { Ok(revision) }; }
+    if fact.content == content && origin <= fact.origin { return Ok(revision); }
     if facts(db, assistant)?.iter().any(|other| other.id != id && other.says(content)) { return refuse(TWIN); }
     let next = advance(db, &fact)?;
     db.execute("UPDATE fact_contents SET superseded = ? WHERE fact = ? AND superseded IS NULL", params![now(), id])?;
     write(db, id, next, content, &fact.category, fact.importance, origin)?;
     witness(db, id, next, evidence)?;
     db.execute("DELETE FROM suggestions WHERE fact = ?", [id])?;
-    fits(db, assistant)?;
+    if fact.pinned && content.chars().count() > fact.size() { fits(db, assistant)?; }
     Ok(next)
 }
 
@@ -407,7 +417,8 @@ fn pin(db: &Transaction, assistant: &str, id: &str, revision: i64, pinned: bool)
     if fact.pinned == pinned { return Ok(()); }
     if pinned { vouch(db, &fact, Origin::Explicit)?; } else { advance(db, &fact)?; }
     db.execute("UPDATE facts SET pinned = ? WHERE id = ?", params![pinned, id])?;
-    fits(db, assistant)
+    if pinned { fits(db, assistant)?; }
+    Ok(())
 }
 
 fn confirm(db: &Transaction, assistant: &str, id: &str, revision: i64) -> rusqlite::Result<()> {
@@ -416,17 +427,19 @@ fn confirm(db: &Transaction, assistant: &str, id: &str, revision: i64) -> rusqli
 }
 
 /// Keeps the evidence of a fact, from `revision` on, out of anything learned later.
-fn suppress(db: &Transaction, assistant: &str, id: &str, revision: i64) -> rusqlite::Result<()> {
-    db.execute("INSERT OR IGNORE INTO forgotten_evidence(assistant, source, message, created) SELECT ?, source, message, ? FROM fact_evidence WHERE fact = ? AND revision >= ?", params![assistant, now(), id, revision])?;
+fn suppress(db: &Transaction, assistant: &str, id: &str, revision: i64, automatic_only: bool) -> rusqlite::Result<()> {
+    db.execute("INSERT INTO forgotten_evidence(assistant, source, message, created, automatic_only)
+        SELECT ?, source, message, ?, ? FROM fact_evidence WHERE fact = ? AND revision >= ?
+        ON CONFLICT DO UPDATE SET automatic_only = MIN(automatic_only, excluded.automatic_only)", params![assistant, now(), automatic_only, id, revision])?;
     db.execute("DELETE FROM suggestions WHERE assistant = ?1 AND message IN (SELECT message FROM forgotten_evidence WHERE assistant = ?1)", [assistant]).map(|_| ())
 }
 
-/// Takes back the save or correction that made `revision`, as if it was never asked for. If nobody asked, it isn't learned again.
+/// Let the user repeat an explicit save without letting the Assistant repeat it on its own.
 fn undo(db: &Transaction, assistant: &str, id: &str, revision: i64) -> rusqlite::Result<()> {
     let fact = seen(db, assistant, id, revision)?;
     let written = db.query_row("SELECT revision FROM fact_contents WHERE fact = ? AND superseded IS NULL", [id], |row| row.get::<_, i64>(0))?;
     if written != revision { return refuse(STALE); }
-    if fact.origin != Origin::Explicit { suppress(db, assistant, id, revision)?; }
+    suppress(db, assistant, id, revision, fact.origin == Origin::Explicit)?;
     let Some(before) = fact.earlier.first() else { return erase(db, id, "undone") };
     if facts(db, assistant)?.iter().any(|other| other.id != id && other.says(&before.content)) { return refuse(TWIN); }
     let next = advance(db, &fact)?;
@@ -435,7 +448,8 @@ fn undo(db: &Transaction, assistant: &str, id: &str, revision: i64) -> rusqlite:
     let restored: i64 = db.query_row("SELECT MAX(revision) FROM fact_contents WHERE fact = ?", [id], |row| row.get(0))?;
     db.execute("UPDATE fact_contents SET superseded = NULL, revision = ? WHERE fact = ? AND revision = ?", params![next, id, restored])?;
     db.execute("UPDATE OR REPLACE fact_evidence SET revision = ? WHERE fact = ? AND revision >= ?", params![next, id, restored])?;
-    fits(db, assistant)
+    if fact.pinned && before.content.chars().count() > fact.size() { fits(db, assistant)?; }
+    Ok(())
 }
 
 /// Drops all a fact said, leaving a record of what became of it.
@@ -449,7 +463,7 @@ fn erase(db: &Transaction, id: &str, status: &str) -> rusqlite::Result<()> {
 /// Drops a fact and keeps what it was learned from out of anything learned without being asked. The conversations stay in History.
 fn forget(db: &Transaction, assistant: &str, id: &str, revision: i64) -> rusqlite::Result<()> {
     seen(db, assistant, id, revision)?;
-    suppress(db, assistant, id, 0)?;
+    suppress(db, assistant, id, 0, false)?;
     erase(db, id, "forgotten")
 }
 
@@ -649,7 +663,6 @@ async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String>
                 _ => unreachable!("only these save a fact"),
             };
             let content = checked(&text)?;
-            if let Some(reason) = learning::barred(&content) { return Err(reason.to_owned()); }
             if thread.copied.iter().any(|copied| copied.current) { return Err(HOLDS_EXCLUDED.to_owned()); }
             let (evidence, origin) = match learned {
                 None => (Evidence::of(state, &chat, &thread), Origin::Explicit),
@@ -672,8 +685,11 @@ async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String>
             let said = content.clone();
             let (id, revision) = assistants.teach(&home.id, move |db, assistant| {
                 if !scope::unchanged(db, &asked.0, asked.1)? { return refuse("The user changed which Projects you may read meanwhile. Try again."); }
-                fresh(db, assistant, &evidence)?;
+                fresh(db, assistant, &evidence, origin == Origin::Explicit)?;
                 let note = Note { content, category, importance, project, origin };
+                if let Some((id, revision)) = &corrected && note.project.is_some() {
+                    seen(db, assistant, id, *revision)?.check_project(note.project.as_ref())?;
+                }
                 match corrected {
                     _ if origin != Origin::Explicit => learn(db, assistant, note, corrected, &evidence),
                     Some((id, revision)) => correct(db, assistant, &id, revision, &note.content, origin, Some(&evidence)).map(|next| (id, (next != revision).then_some(next))),

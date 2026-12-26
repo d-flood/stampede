@@ -39,7 +39,7 @@ const STUCK: Duration = Duration::from_secs(5);
 const SAVE: &str = "save";
 const NOTIFY: &str = "notify";
 const STATE: &str = "state";
-const FAULT: &str = "The sandbox stopped unexpectedly.";
+const FAULT: &str = "Logic stopped unexpectedly.";
 const MEMORY_SPENT: &str = "It used more than the 64 MiB of memory it may have.";
 const TIME_SPENT: &str = "It ran for longer than it may.";
 
@@ -259,7 +259,7 @@ impl Worker {
         command.arg("run-logic").env_clear().current_dir(std::env::temp_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(windows)]
         command.envs(std::env::var_os("SYSTEMROOT").map(|root| ("SYSTEMROOT", root))).creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-        let mut child = command.spawn().map_err(|error| format!("The sandbox couldn't start: {error}."))?;
+        let mut child = command.spawn().map_err(|error| format!("Logic couldn't start: {error}."))?;
         let (input, output) = (child.stdin.take().expect("piped stdin"), child.stdout.take().expect("piped stdout"));
         let mut worker = Self { child, input, output: FramedRead::new(output, LinesCodec::new_with_max_length(LINE_BYTES)), left: COMPILING, requests: 0, state: None, notice: String::new() };
         worker.tell(&serde_json::to_string(job).map_err(|error| error.to_string())?).await?;
@@ -332,6 +332,6 @@ impl Worker {
         let status = self.child.wait().await.ok();
         // Rust reports an allocation the cap refused this way as it aborts.
         if String::from_utf8_lossy(&printed).contains("memory allocation of") { return MEMORY_SPENT.to_owned(); }
-        status.map_or_else(|| FAULT.to_owned(), |status| format!("The sandbox stopped unexpectedly: {status}."))
+        status.map_or_else(|| FAULT.to_owned(), |status| format!("Logic stopped unexpectedly: {status}."))
     }
 }

@@ -375,9 +375,9 @@ impl Assistants {
         if thread.temporary { self.dir.join(assistant).join(TEMPORARIES).join(&thread.id) } else { self.workspace(assistant) }
     }
 
-    /// Where the Chats its Automations and memory consolidation start work, apart from what its Threads leave.
-    pub fn errand_directory(&self, assistant: &str) -> io::Result<PathBuf> {
-        let directory = self.dir.join(assistant).join(TEMPORARIES).join("automations");
+    // OpenCode shares tool registrations within a directory.
+    pub fn errand_directory(&self, assistant: &str, errand: &chats::errand::Errand) -> io::Result<PathBuf> {
+        let directory = self.dir.join(assistant).join(TEMPORARIES).join(if errand.alone { "consolidation" } else { "automations" });
         private_dir(&directory)?;
         Ok(directory)
     }
@@ -391,6 +391,8 @@ impl Assistants {
                     db.execute("INSERT OR IGNORE INTO evidence(thread, epoch, project, path) SELECT e.thread, t.epoch + 1, e.project, e.path FROM evidence e JOIN threads t ON t.id = e.thread AND t.epoch = e.epoch WHERE t.id = ?", [&thread])?;
                 }
                 db.execute("UPDATE threads SET epoch = epoch + 1 WHERE id = ?", [&thread])?;
+            } else {
+                db.execute("UPDATE threads SET epoch = COALESCE((SELECT epoch FROM sessions WHERE thread = ?1 ORDER BY position DESC LIMIT 1), epoch) WHERE id = ?1", [&thread])?;
             }
             db.execute("UPDATE threads SET chat = ?, began = ? WHERE id = ?", params![chat, began.map(Began::name), thread]).map(|_| ())
         }).await
@@ -610,6 +612,33 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
         let transaction = db.transaction()?;
         transaction.execute_batch(retire::TABLES)?;
         transaction.pragma_update(None, "user_version", 15)?;
+        transaction.commit()?;
+    }
+    if version < 16 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch("ALTER TABLE integration_revisions ADD COLUMN credential_generation INTEGER NOT NULL DEFAULT 1;")?;
+        transaction.pragma_update(None, "user_version", 16)?;
+        transaction.commit()?;
+    }
+    if version < 17 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch("ALTER TABLE forgotten_evidence ADD COLUMN automatic_only INTEGER NOT NULL DEFAULT 0;")?;
+        transaction.pragma_update(None, "user_version", 17)?;
+        transaction.commit()?;
+    }
+    if version < 18 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch("
+            ALTER TABLE exclusions ADD COLUMN repository TEXT;
+            CREATE TABLE excluded_worktrees (
+                assistant TEXT NOT NULL, source TEXT NOT NULL, project TEXT NOT NULL, path TEXT NOT NULL,
+                PRIMARY KEY (assistant, source, project),
+                FOREIGN KEY (assistant, source) REFERENCES exclusions(assistant, project) ON DELETE CASCADE
+            );
+            CREATE VIEW excluded_roots AS
+                SELECT assistant, project AS source, project, path FROM exclusions
+                UNION ALL SELECT assistant, source, project, path FROM excluded_worktrees;
+            PRAGMA user_version = 18;")?;
         transaction.commit()?;
     }
     Ok(db)

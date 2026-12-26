@@ -97,9 +97,9 @@ enum Step {
     Notify { message: String },
     /// Calls one tool of an MCP server, exactly as shown. A warning is several with roles, each made only once the last has proven itself.
     Call(Box<Call>),
-    /// Decides, in Stampede's sandbox, on what its inputs say and it remembers. The calls that read those follow it, then the ones it may make.
+    /// Decides based on what its inputs say and it remembers. The calls that read those follow it, then the ones it may make.
     Logic(Box<Logic>),
-    /// Runs a program of this Host's, outside that sandbox.
+    /// Runs a program of this Host's, outside Logic’s limits.
     Program(Box<Program>),
     /// Starts a Chat that can only read, once there is something new, and reports what its Agent answers.
     Analysis(Box<Analysis>),
@@ -276,6 +276,8 @@ pub struct Automation {
 #[serde(rename_all = "camelCase")]
 pub struct Occurrence {
     id: i64,
+    #[serde(skip)]
+    label: String,
     revision: i64,
     cause: Cause,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -486,7 +488,10 @@ impl Automations {
         tokio::spawn(async move {
             let mut seen = None;
             loop {
-                let now = changed.borrow_and_update().iter().map(|assistant| (assistant.id.clone(), assistant.integrated, assistant.scope_revision, assistant.threads.iter().map(|thread| thread.id.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
+                let now = changed.borrow_and_update().iter().map(|assistant| {
+                    let threads = assistant.threads.iter().map(|thread| (thread.id.clone(), thread.target.clone())).collect::<Vec<_>>();
+                    (assistant.id.clone(), assistant.integrated, assistant.scope_revision, threads)
+                }).collect::<Vec<_>>();
                 if seen.as_ref() != Some(&now) {
                     match automations.audit().await {
                         Ok(()) => seen = Some(now),
@@ -650,19 +655,19 @@ impl Automations {
             },
             None => None,
         };
-        let login = seen.as_ref().map(|seen| seen.login.clone());
+        let dispatch = seen.as_ref().map(|seen| (seen.login.clone(), seen.receipt.clone()));
         if let Some(refused) = self.admit(occurrence, Go::Send(seen)).await? { return Ok(refused); }
         let asked = self.clock.now();
-        let answer = line.call(call, login.as_deref()).await;
+        let answer = line.call(call, dispatch.as_ref().map(|(login, receipt)| (login.as_str(), receipt.as_str()))).await;
         drop(line);
-        let Some((role, login)) = call.role.zip(login) else { return Ok(Settled::answered(call, answer)) };
+        let Some((role, (login, receipt))) = call.role.zip(dispatch) else { return Ok(Settled::answered(call, answer)) };
         Ok(match answer {
             Answer::Done(evidence, data) => match proof(role, &data, &login, asked, self.clock.now()) {
                 Some(at) => Settled::Done { evidence, at: Some(at) },
                 None => Settled::Uncertain { reason: pending.unproven(call), evidence: Some(evidence) },
             },
             Answer::Silent => Settled::Uncertain { reason: pending.unproven(call), evidence: None },
-            Answer::Lost(fault) if fault.uncertain => self.recover(occurrence, &Pending { login: Some(login), ..pending.clone() }, asked, unsure(&fault.reason)).await?,
+            Answer::Lost(fault) if fault.uncertain => self.recover(occurrence, &Pending { login: Some(login), receipt: Some(receipt), ..pending.clone() }, asked, unsure(&fault.reason)).await?,
             answer => Settled::answered(call, answer),
         })
     }
@@ -785,7 +790,7 @@ impl Automations {
             Ok(rig) => rig,
             Err(Barred { reason, stale }) => return Ok(Settled::Blocked { reason, ended: stale }),
         };
-        let directory = host.assistants.errand_directory(assistant).map_err(broken)?;
+        let directory = host.assistants.errand_directory(assistant, &errand).map_err(broken)?;
         let chat = match host.chats.start_errand(Owner::Assistant(assistant.to_owned()), &directory, &rig, &automation, errand).await {
             Ok(chat) => Closing { chats: Arc::clone(&host.chats), id: chat.id },
             Err(error) => return Ok(Settled::failed(format!("{} couldn't start: {error}", rig.name))),
@@ -851,7 +856,8 @@ impl Automations {
             Err(reason) => return Ok(Settled::Blocked { reason, ended: false }),
         };
         if let Some(refused) = self.admit(occurrence, Go::Send(None)).await? { return Ok(refused); }
-        self.conversations.chats.send(&chat, &prompt.text, true, &[]);
+        let directed = (prompt.to.kind() == delivery::Kind::Thread).then(|| crate::templates::directed("an Automation", &prompt.text));
+        self.conversations.chats.send(&chat, directed.as_deref().unwrap_or(&prompt.text), true, &[]);
         Ok(Settled::Done { evidence: String::new(), at: None })
     }
 
@@ -870,7 +876,7 @@ impl Automations {
     /// Looks for proof of a call whose answer never came, without making it again.
     async fn recover(&self, occurrence: i64, pending: &Pending, asked: i64, reason: String) -> Result<Settled, Failure> {
         let lost = Settled::Uncertain { reason, evidence: None };
-        let (Belongs::Assistant(assistant), Some(role), Some(login)) = (&pending.belongs, pending.steps[pending.step].role(), &pending.login) else { return Ok(lost) };
+        let (Belongs::Assistant(assistant), Some(role), Some(login), Some(id)) = (&pending.belongs, pending.steps[pending.step].role(), &pending.login, &pending.receipt) else { return Ok(lost) };
         let Some(find) = pending.steps[0].call() else { return Ok(lost) };
         let (known, assistants) = (self.conversations.known().await.map_err(broken)?, Arc::clone(&self.conversations.assistants));
         let approved = self.read(move |db| {
@@ -881,7 +887,7 @@ impl Automations {
         let Ok(mut line) = self.conversations.assistants.line(assistant, find).await else { return Ok(lost) };
         if line.open().await.is_err() { return Ok(lost); }
         let Answer::Done(evidence, data) = line.call(find, None).await else { return Ok(lost) };
-        Ok(match receipt(role, &data, login, asked, self.clock.now()) {
+        Ok(match receipt(role, &data, login, id, asked, self.clock.now()) {
             Some(at) => Settled::Done { evidence, at: Some(at) },
             None => lost,
         })
@@ -903,7 +909,8 @@ impl Automations {
                 }
                 Go::Send(seen) => seen,
             };
-            db.execute("UPDATE attempts SET sent = 1, started = ?, login = ? WHERE occurrence = ? AND outcome = 'running'", params![now, seen.as_ref().map(|seen| &seen.login), occurrence])?;
+            db.execute("UPDATE attempts SET sent = 1, started = ?, login = ?, receipt = ? WHERE occurrence = ? AND outcome = 'running'",
+                params![now, seen.as_ref().map(|seen| &seen.login), seen.as_ref().map(|seen| &seen.receipt), occurrence])?;
             if let Some(seen) = seen {
                 db.execute("INSERT INTO attempts(occurrence, step, attempt, started, finished, outcome, sent, login, evidence)
                     SELECT ?1, 0, COUNT(*) + 1, ?2, ?2, 'succeeded', 1, ?3, ?4 FROM attempts WHERE occurrence = ?1 AND step = 0", params![occurrence, now, seen.login, seen.evidence])?;
@@ -919,7 +926,7 @@ impl Automations {
         let (now, browsers) = (self.clock.now(), self.push.browsers());
         let announced = self.write(move |db| {
             let Some(news) = pending.record(db, report, settled, now)? else { return Ok(None) };
-            let item = Attention { label: news.text().to_owned(), failed: matches!(news, News::Failed), ..pending.automation.attention(pending.occurrence, now, None) };
+            let item = Attention { failed: matches!(news, News::Failed), ..pending.automation.attention(pending.occurrence, now, None, news.text()) };
             claim_pushes(db, pending.occurrence, &browsers, now)?;
             Ok(Some((pending.occurrence, item, browsers)))
         }).await?;
@@ -1085,7 +1092,14 @@ impl Automations {
                 Work::Decide(logic) => Step::Logic(Box::new(logic)),
                 Work::Call(wanted) => Step::Call(Box::new(self.conversations.assistants.pin(assistant, wanted, &known).await.map_err(conflict)?)),
                 Work::Analyse(wanted, project, thread) => Step::Analysis(Box::new(self.conversations.assistants.pin_analysis(assistant, wanted, project, thread, &known).await.map_err(conflict)?)),
-                Work::Send(prompt) => Step::Prompt(prompt),
+                Work::Send(mut prompt) => {
+                    if prompt.to.kind() == delivery::Kind::Thread {
+                        let (_, thread) = self.conversations.assistants.thread(prompt.to.id()).ok_or_else(|| conflict(CHANGED.to_owned()))?;
+                        self.conversations.assistants.steady(&thread).map_err(conflict)?;
+                        prompt.to = Target::thread(&thread);
+                    }
+                    Step::Prompt(prompt)
+                }
                 Work::Run(wanted, project, thread) => Step::Program(Box::new(self.conversations.assistants.pin_program(assistant, wanted, project, thread, &known).await.map_err(conflict)?)),
             });
         }
@@ -1362,10 +1376,10 @@ impl Automation {
 
     /// When it is next due once resumed. Times that passed too long ago to catch up on were paused on purpose, so they aren't missed.
     fn resumed(&self, now: i64) -> Result<Option<i64>, Error> {
-        match self.next_due.filter(|_| self.trigger.repeats()) {
+        if !self.trigger.repeats() { return Ok(self.next_due); }
+        match self.next_due {
             Some(due) if due > now || self.trigger.latest(due, now).0 + self.grace >= now => Ok(Some(due)),
-            Some(_) => self.trigger.due(now),
-            None => Ok(self.next_due),
+            _ => self.trigger.due(now),
         }
     }
 
@@ -1384,7 +1398,7 @@ impl Automation {
         if let Some(barred) = self.parted(assistants) { return Err(barred); }
         if let Trigger::Event(watch) = &self.trigger { watch.standing(&self.belongs, assistants, known)?; }
         if !self.works() { return Ok(()); }
-        if let Step::Prompt(_) = self.steps[0] { return Ok(()); }
+        if let Step::Prompt(prompt) = &self.steps[0] { return prompt.to.standing(assistants, known); }
         let Belongs::Assistant(assistant) = &self.belongs else { return Err(Barred { reason: UNCONNECTED.to_owned(), stale: true }) };
         self.steps.iter().try_for_each(|step| match step {
             Step::Call(call) => assistants.standing(assistant, call, known),
@@ -1394,12 +1408,12 @@ impl Automation {
         })
     }
 
-    fn attention(&self, occurrence: i64, since: i64, why: Option<String>) -> Attention {
+    fn attention(&self, occurrence: i64, since: i64, why: Option<String>, label: &str) -> Attention {
         Attention {
             project_id: if let Belongs::Project(project) = &self.belongs { Some(project.id.clone()) } else { None },
             assistant_id: if let Belongs::Assistant(id) = &self.belongs { Some(id.clone()) } else { None },
             tab: Tab::Automation { automation_id: self.id.clone(), occurrence },
-            label: self.label().split_whitespace().collect::<Vec<_>>().join(" "),
+            label: label.split_whitespace().collect::<Vec<_>>().join(" "),
             status: chats::Status::Done,
             since: Some(since as u64),
             failed: why.is_some(),
@@ -1522,7 +1536,10 @@ fn sweep(db: &Transaction, assistants: &Assistants, known: &[Known], now: i64) -
     for automation in select(db, "a.status IN ('scheduled', 'paused') ORDER BY a.created", [])? {
         // One under way is checked again just before its call.
         if automation.running() {
-            if automation.parted(assistants).is_some() { release(db, &automation.id, now)?; }
+            if let Some(barred) = automation.parted(assistants) {
+                if !automation.trigger.once() || automation.next_due.is_some() { hold(db, &automation, &barred)?; }
+                release(db, &automation.id, now)?;
+            }
             continue;
         }
         match automation.standing(assistants, known) {
@@ -1544,12 +1561,14 @@ struct Pending {
     sent: bool,
     /// The sign-in it was sent for, or that was warned before it.
     login: Option<String>,
+    receipt: Option<String>,
     asked: i64,
 }
 
 /// A sign-in, as a server found it.
 struct Seen {
     login: String,
+    receipt: String,
     evidence: String,
 }
 
@@ -1564,7 +1583,7 @@ impl Pending {
             Answer::Done(evidence, data) => match (found(&data), &self.login) {
                 (Found::Login { name: other, .. }, _) if other != name => blocked(format!("{} found {other}, not {name}.", find.name), true),
                 (Found::Login { id, .. }, Some(warned)) if id != *warned => blocked(format!("{name} signed in again after the warning, and this sign-in wasn't warned."), false),
-                (Found::Login { id, .. }, _) => Ok(Seen { login: id, evidence }),
+                (Found::Login { id, .. }, _) => Ok(Seen { login: id, receipt: new_id(), evidence }),
                 (Found::Nobody, Some(_)) => blocked(format!("{name} was no longer signed in."), false),
                 (Found::Nobody, None) => blocked(format!("{name} wasn't signed in."), false),
                 (Found::Unclear, _) => unclear(),
@@ -1582,11 +1601,11 @@ impl Pending {
 
 fn pending(db: &Connection, occurrence: i64) -> rusqlite::Result<Option<Pending>> {
     let row = db.query_row("
-        SELECT o.automation, r.steps, t.step, t.sent, t.login, t.started FROM attempts t JOIN occurrences o ON o.id = t.occurrence
+        SELECT o.automation, r.steps, t.step, t.sent, t.login, t.receipt, t.started FROM attempts t JOIN occurrences o ON o.id = t.occurrence
         JOIN revisions r ON r.automation = o.automation AND r.revision = o.revision WHERE o.id = ? AND t.outcome = 'running' AND t.sent IS NOT NULL ORDER BY t.step DESC LIMIT 1", [occurrence],
-        |row| Ok((row.get::<_, String>("automation")?, stored::<Vec<Step>>(row, "steps")?, row.get::<_, u32>("step")?, row.get("sent")?, row.get("login")?, row.get("started")?))).optional()?;
-    let Some((automation, steps, step, sent, login, asked)) = row else { return Ok(None) };
-    Ok(find(db, &automation)?.map(|automation| Pending { belongs: automation.belongs, steps, step: step as usize, sent, login, asked }))
+        |row| Ok((row.get::<_, String>("automation")?, stored::<Vec<Step>>(row, "steps")?, row.get::<_, u32>("step")?, row.get("sent")?, row.get("login")?, row.get("receipt")?, row.get("started")?))).optional()?;
+    let Some((automation, steps, step, sent, login, receipt, asked)) = row else { return Ok(None) };
+    Ok(find(db, &automation)?.map(|automation| Pending { belongs: automation.belongs, steps, step: step as usize, sent, login, receipt, asked }))
 }
 
 /// Occurrences a stopped Host left at a step it hadn't sent, or may find proof of, so going on repeats nothing.
@@ -1726,15 +1745,16 @@ fn settle(db: &Transaction, occurrence: i64, settled: Settled, browsers: &[Strin
         ended |= matches!(outcome, Outcome::Failed | Outcome::Uncertain);
         if outcome != Outcome::Missed { outcome = Outcome::Blocked; }
     }
-    let (id, revision, cause): (String, i64, Cause) = db.query_row("SELECT automation, revision, cause FROM occurrences WHERE id = ?", [occurrence],
-        |row| Ok((row.get("automation")?, row.get("revision")?, stored(row, "cause")?)))?;
+    let (id, revision, cause, delivery): (String, i64, Cause, Delivery) = db.query_row("
+        SELECT o.automation, o.revision, o.cause, r.delivery FROM occurrences o JOIN revisions r ON r.automation = o.automation AND r.revision = o.revision WHERE o.id = ?", [occurrence],
+        |row| Ok((row.get("automation")?, row.get("revision")?, stored(row, "cause")?, stored(row, "delivery")?)))?;
     let Some(automation) = find(db, &id)? else { return refuse(GONE) };
     let done = outcome == Outcome::Succeeded;
     if let Some(state) = kept && automation.steps[0] == steps[0] { db.execute("UPDATE automations SET state = ? WHERE id = ?", params![state.to_string(), id])?; }
     // What had nothing to tell the user leaves only its history.
     let told = !resolved || evidence.is_some();
-    if done && told && !matches!(automation.delivery, Delivery::Report { .. }) { delivery::cover(db, occurrence)?; }
-    db.execute("UPDATE occurrences SET outcome = ?, finished = ?, unseen = ? WHERE id = ?", params![text(&outcome), now, !done || told && automation.delivery == Delivery::Devices, occurrence])?;
+    if done && told && !matches!(delivery, Delivery::Report { .. }) { delivery::cover(db, occurrence)?; }
+    db.execute("UPDATE occurrences SET outcome = ?, finished = ?, unseen = ? WHERE id = ?", params![text(&outcome), now, !done || told && delivery == Delivery::Devices, occurrence])?;
     if automation.revision == revision {
         if ended && !automation.settled() {
             db.execute("UPDATE automations SET status = 'proposed', approved_revision = NULL, next_due = NULL, held = ?, updated = ? WHERE id = ?", params![error, now, id])?;
@@ -1742,7 +1762,7 @@ fn settle(db: &Transaction, occurrence: i64, settled: Settled, browsers: &[Strin
             db.execute("UPDATE automations SET status = 'finished', updated = ? WHERE id = ?", params![now, id])?;
         }
     }
-    let pushes = match &automation.delivery {
+    let pushes = match &delivery {
         _ if !told => false,
         Delivery::Report { to, .. } if done => return Ok(Some(Claimed::Report(delivery::begin(db, occurrence, to, None, now)?))),
         Delivery::Devices => true,
@@ -1752,7 +1772,7 @@ fn settle(db: &Transaction, occurrence: i64, settled: Settled, browsers: &[Strin
     if !pushes { return Ok(None); }
     claim_pushes(db, occurrence, browsers, now)?;
     let prefix = history(db, &id, occurrence + 1, 1)?.pop().map_or("Not done", |occurrence| occurrence.verdict());
-    let item = automation.attention(occurrence, now, error);
+    let item = automation.attention(occurrence, now, error, &label(&steps));
     let label = if resolved { evidence.unwrap_or_default() } else { format!("{prefix}: {}", item.label) };
     Ok(Some(Claimed::Push { occurrence, item: Attention { label, ..item }, browsers: browsers.to_vec() }))
 }
@@ -1792,7 +1812,7 @@ fn claim(db: &Transaction, automation: &Automation, Start { key, cause, due, out
     if works { return Ok(Some(Claimed::Step(occurrence))); }
     if let Some(to) = to { return Ok(Some(Claimed::Report(delivery::begin(db, occurrence, to, None, now)?))); }
     claim_pushes(db, occurrence, browsers, now)?;
-    let mut item = automation.attention(occurrence, now, None);
+    let mut item = automation.attention(occurrence, now, None, &automation.label());
     if let Some(event) = event { item.label = format!("{}: {}", item.label, event.told()); }
     Ok(Some(Claimed::Push { occurrence, item, browsers: browsers.to_vec() }))
 }
@@ -1917,6 +1937,12 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
             ALTER TABLE occurrences ADD COLUMN window TEXT;
             PRAGMA user_version = 7; COMMIT;")?;
     }
+    if version < 8 {
+        db.execute_batch("BEGIN;
+            ALTER TABLE automations ADD COLUMN armed_after INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE attempts ADD COLUMN receipt TEXT;
+            PRAGMA user_version = 8; COMMIT;")?;
+    }
     Ok(db)
 }
 
@@ -1995,6 +2021,7 @@ fn history(db: &Connection, automation: &str, before: i64, limit: i64) -> rusqli
         let event: Option<Happened> = row.get::<_, Option<String>>("event")?.map(|_| stored(row, "event")).transpose()?;
         Ok(Occurrence {
             id,
+            label: label(&steps),
             revision: row.get("revision")?,
             cause: stored(row, "cause")?,
             due_at: row.get("due")?,
@@ -2032,15 +2059,15 @@ fn needing(db: &Connection) -> rusqlite::Result<Vec<Attention>> {
                 Outcome::Failed | Outcome::Blocked | Outcome::Uncertain => Some(format!("{}: {}", occurrence.verdict(), error.unwrap_or_default())),
                 _ => None,
             };
-            let item = automation.attention(id, occurrence.started_at, why);
-            let label = occurrence.notice().filter(|_| !item.failed).map_or_else(|| item.label.clone(), |notice| notice.split_whitespace().collect::<Vec<_>>().join(" "));
-            items.push(Attention { label, why: item.why.or(occurrence.event.map(|text| Why { text, code: None })), ..item });
+            let label = occurrence.notice().filter(|_| why.is_none()).unwrap_or(&occurrence.label);
+            let item = automation.attention(id, occurrence.started_at, why, label);
+            items.push(Attention { why: item.why.or(occurrence.event.map(|text| Why { text, code: None })), ..item });
         } else if automation.unseen && let Some(held) = &automation.held {
-            items.push(Attention { status: chats::Status::Waiting, ..automation.attention(automation.latest.as_ref().map_or(0, |latest| latest.id), automation.updated_at, Some(held.clone())) });
+            items.push(Attention { status: chats::Status::Waiting, ..automation.attention(automation.latest.as_ref().map_or(0, |latest| latest.id), automation.updated_at, Some(held.clone()), &automation.label()) });
         }
         for held in automation.undelivered.iter().filter(|held| !held.dismissed) {
             let why = if held.reports == 1 { format!("Not delivered: {}", held.error) } else { format!("{} reports not delivered: {}", held.reports, held.error) };
-            items.push(Attention { status: chats::Status::Waiting, ..automation.attention(held.occurrence.id, held.since, Some(why)) });
+            items.push(Attention { status: chats::Status::Waiting, ..automation.attention(held.occurrence.id, held.since, Some(why), &held.occurrence.label) });
         }
     }
     Ok(items)
@@ -2081,7 +2108,7 @@ pub fn tool() -> Value {
                     }, "required": ["find", "warn"], "additionalProperties": false,
                 },
                 "logic": {
-                    "type": "object", "description": "In Home, instead of `integration`: short Python that decides, in Stampede's sandbox, what to do then.",
+                    "type": "object", "description": "In Home, instead of `integration`: short Python that Stampede evaluates within fixed limits.",
                     "properties": {
                         "name": { "type": "string", "minLength": 1, "maxLength": logic::TITLE_CHARS, "description": "What the user will know it by." },
                         "code": { "type": "string", "minLength": 1, "maxLength": logic::CODE_BYTES, "description": "Each input is a variable, each action a function without arguments. Also given: `state`, `save(value)` and `notify(text)`." },
@@ -2089,7 +2116,7 @@ pub fn tool() -> Value {
                     }, "required": ["name", "code"], "additionalProperties": false,
                 },
                 "program": {
-                    "type": "object", "description": "In Home, instead of `integration` or `logic`, and only when the user asked for a program on this Host: one to run then, outside the sandbox.",
+                    "type": "object", "description": "In Home, instead of `integration` or `logic`, and only when the user asked for a program on this Host: one to run then, with the user's own access.",
                     "properties": {
                         "path": { "type": "string", "minLength": 1, "description": "Its name on PATH, such as python3 or pwsh, or its absolute path." },
                         "arguments": { "type": "array", "items": { "type": "string" }, "maxItems": 64, "description": "Exactly what it gets, without a shell. Give a script by its absolute path. Never include a secret." },

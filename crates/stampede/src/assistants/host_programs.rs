@@ -1,4 +1,4 @@
-//! One program already on this Host, run for an Automation outside Stampede's sandbox, exactly as the user approved it.
+//! One program already on this Host, run for an Automation outside the limits of Logic, exactly as the user approved it.
 
 use std::{collections::BTreeMap, path::{Path, PathBuf}, process::Stdio, sync::{Arc, Mutex}, time::Duration};
 
@@ -57,8 +57,8 @@ pub struct Ran {
 
 impl Program {
     pub fn label(&self) -> String {
-        let named = self.files.first().unwrap_or(&self.program);
-        format!("Run {}", named.path.file_name().unwrap_or(named.path.as_os_str()).to_string_lossy())
+        let path = &self.program.path;
+        format!("Run {}", path.file_name().unwrap_or(path.as_os_str()).to_string_lossy())
     }
 
     /// The Thread whose target it is held to, if any.

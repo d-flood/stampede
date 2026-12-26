@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{Assistants, now, new_id, scope::{self, Scope}, target};
 use crate::{AppState, chats::{Item, structured, sessions::{Known, Proof}}, files::{self, Failure}};
 
+pub const HIDDEN: &str = "Remove hidden or direction-changing characters from the draft.";
 pub const TITLE_CHARS: usize = 120;
 pub const TEXT_CHARS: usize = 20_000;
 
@@ -103,6 +104,7 @@ pub async fn act(State(state): State<AppState>, Param(id): Param<String>, Json(a
         Action::Cancel {} => { state.assistants.settle(&id, "cancelled", None, None).await.map_err(files::failure)?; }
         Action::Open { rig, text } => {
             if text.trim().is_empty() || text.chars().count() > TEXT_CHARS { return Err(conflict("Write what the new Chat should start with.")); }
+            if text.chars().any(super::integrations::deceptive) { return Err(conflict(HIDDEN)); }
             let rig = state.assistants.rig(&rig).map_err(files::failure)?;
             if let Some(lost) = draft.proof.as_ref().and_then(|proof| proof.lost(state.assistants.host())) {
                 return Err(conflict(&format!("{} Ask for a new draft.", lost.reason(Path::new(&draft.path)))));

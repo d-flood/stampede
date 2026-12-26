@@ -192,11 +192,13 @@ impl Assistants {
 
     /// Turns an Assistant on again with all it had, and nothing it was doing.
     pub async fn turn_on(self: &Arc<Self>, id: &str) -> io::Result<bool> {
+        let opening = self.opening.lock().await;
         let id = id.to_owned();
         let found = self.write(move |db| {
             db.execute("UPDATE assistants SET enabled = 1, revision = revision + 1 WHERE id = ? AND enabled = 0", [&id])?;
             db.query_row("SELECT EXISTS (SELECT 1 FROM assistants WHERE id = ?)", [&id], |row| row.get(0))
         }).await?;
+        drop(opening);
         // Its Linked Chats may have moved on meanwhile.
         self.trace_all().await?;
         Ok(found)

@@ -35,12 +35,12 @@ export type Call = {
 	target?: string;
 	project?: { id: string; path: string };
 };
-/** Python that decides in Stampede's sandbox. The calls of its inputs follow it, then those of its actions. */
+/** Python that Stampede evaluates within fixed limits. The calls of its inputs follow it, then those of its actions. */
 export type Logic = { kind: 'logic'; name: string; code: string; inputs: string[]; actions: string[] };
-/** A program of the Host's that runs outside that sandbox. */
+/** A program of the Host's that runs outside the limits of Logic. */
 export type HostProgram = Pinned & { kind: 'program'; arguments: string[]; /** Those its arguments name. */ files: Pinned[]; /** Other programs it needs, by name. */ requires: Record<string, Pinned>; project?: { id: string; path: string } };
 /** A report a new Chat writes on what changed, reading only what its Assistant may, or only `project`. */
-export type Analysis = { kind: 'analysis'; name: string; instructions: string; /** Absent for the one its Assistant starts Threads on. */ rig?: string; project?: { id: string; path: string } };
+export type Analysis = { kind: 'analysis'; thread?: string; name: string; instructions: string; /** Absent for the one its Assistant starts Threads on. */ rig?: string; project?: { id: string; path: string } };
 /** A message an Agent answers. */
 export type Prompt = { kind: 'prompt'; to: Target; text: string; /** Whether it may start that Agent when it isn't running. */ reopen?: boolean };
 export type Step = { kind: 'notify'; message: string } | Call | Logic | HostProgram | Analysis | Prompt;
@@ -48,7 +48,7 @@ export type Step = { kind: 'notify'; message: string } | Call | Logic | HostProg
 export type Outcome = 'running' | 'succeeded' | 'failed' | 'uncertain' | 'missed' | 'blocked' | 'redirected';
 /** A conversation a report goes to. */
 export type Place = { kind: 'chat' | 'thread' | 'linked'; id: string };
-export type Target = Place & { title: string; session?: SessionKey };
+export type Target = Place & { title: string; session?: SessionKey; checkout?: { path: string } };
 /** `quiet` keeps what a call answered in its history alone. */
 export type Delivery = { kind: 'devices' } | { kind: 'quiet' } | { kind: 'report'; to: Target; push: boolean };
 export type Receipt = { /** Absent for a push to a browser. */ to?: Target; attempt: number; outcome: Outcome; error?: string };
@@ -147,7 +147,7 @@ export function messageOf({ steps }: Pick<Automation, 'steps'>): string {
 	if (step.kind === 'notify') return step.message;
 	if (step.kind === 'logic' || step.kind === 'analysis') return step.name;
 	if (step.kind === 'prompt') return `Send “${step.to.title}” a message`;
-	if (step.kind === 'program') return `Run ${(step.files[0] ?? step).path.split(/[\\/]/).at(-1)}`;
+	if (step.kind === 'program') return `Run ${step.path.split(/[\\/]/).at(-1)}`;
 	const target = step.target && step.arguments[step.target];
 	if (step.role) return signsOut(steps) ? `Warn ${target}, then sign out 5 minutes later` : `Warn ${target}`;
 	return target === undefined ? `Run ${step.tool} with ${step.name}` : `Run ${step.tool} on ${target}`;

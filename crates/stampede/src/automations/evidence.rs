@@ -40,7 +40,6 @@ pub fn proof(role: Role, data: &Value, login: &str, asked: i64, now: i64) -> Opt
     (data["login"]["id"] == login && (asked - SKEW..=now + SKEW).contains(&at)).then_some(at)
 }
 
-/// The same, from the receipts `find` gave.
-pub fn receipt(role: Role, data: &Value, login: &str, asked: i64, now: i64) -> Option<i64> {
-    data["receipts"].as_array()?.iter().find_map(|receipt| proof(role, receipt, login, asked, now))
+pub fn receipt(role: Role, data: &Value, login: &str, id: &str, asked: i64, now: i64) -> Option<i64> {
+    data["receipts"].as_array()?.iter().filter(|receipt| receipt["receipt"] == id).find_map(|receipt| proof(role, receipt, login, asked, now))
 }

@@ -172,6 +172,7 @@ def build(out, work=False):
 
     with tarfile.open(archive, "w:gz") as tar:
         tar.add(program, arcname=program.name, filter=anonymous)
+        tar.add(ROOT / "licenses/Monty.txt", arcname="Monty-LICENSE.txt", filter=anonymous)
         if os_name == "windows":
             for name in ("conpty.dll", "OpenConsole.exe"):
                 tar.add(program.parent / name, arcname=name, filter=anonymous)

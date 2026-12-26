@@ -95,7 +95,7 @@ impl Chats {
             chat.errand.as_ref()?;
             html::refusal(&chat, name, arguments)?
         };
-        entry.overstep.send_replace(Some(format!("use {}", if name == TOOL { "a Chat draft" } else { name })));
+        entry.overstep.send_replace(Some(format!("use {}", if name == TOOL && arguments["action"] == "draft" { "a Chat draft" } else { name })));
         Some(reason)
     }
 }

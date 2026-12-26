@@ -7,5 +7,5 @@ A warning followed by a sign-out is one Occurrence whose steps each wait for pro
 - The five minutes start when the Host receives the proof, because another computer's clock could shorten them.
 - An Occurrence that hasn't signed anyone out 20 minutes after its planned warning never will. A warning displayed too late for the full wait ends it at once.
 - Extending makes a new revision with a new warning. An old warning never counts toward a new sign-out.
-- After a lost answer the Host only looks for a receipt; it never sends the request again.
+- After a lost answer the Host never sends the request again. It accepts a receipt only if it matches the ID the Host saved and sent with that specific call. Two warnings for the same sign-in can have overlapping time windows.
 - Rejected: two linked Automations, because one could be extended or cancelled without the other.

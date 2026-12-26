@@ -196,7 +196,7 @@
 				{/if}
 				<dt>Does</dt>
 				<dd>
-					{#if logic}Runs the Python below in Stampede’s sandbox, with no Agent. It reaches only the tools listed here{logic.actions.length ? ', and uses each at most once' : ''}.
+					{#if logic}Evaluates the Python below within fixed limits, with no Agent. It reaches only the tools listed here{logic.actions.length ? ', and uses each at most once' : ''}.
 						{#if report}Leaves what it tells you in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}.
 						{:else if automation.delivery.kind === 'devices'}What it tells you arrives on your Devices.
 						{:else}Keeps what it tells you here, unless something goes wrong.{/if}
@@ -225,7 +225,7 @@
 					<dt>Instructions</dt>
 					<dd class="words">{analysis.instructions}</dd>
 					<dt>Reads</dt>
-					<dd>Only {analysis.project ? `conversations and files of ${basename(analysis.project.path, hostInfo())}` : `what ${nameOf(automation.assistant)} may read`}</dd>
+					<dd>{analysis.thread ? 'Conversations and files across this Project and its local worktrees' : analysis.project ? `Conversations and files of ${basename(analysis.project.path, hostInfo())} and its worktrees` : `Only what ${nameOf(automation.assistant)} may read`}</dd>
 					<dt>Rig</dt>
 					<dd>{analysis.rig ?? `${rig ? `${rig}, the` : 'The'} one ${nameOf(automation.assistant)} starts Threads on`}</dd>
 					{#if automation.coveredUntil !== undefined}
@@ -234,6 +234,10 @@
 					{/if}
 				{/if}
 				{#if prompt}
+					{#if prompt.to.checkout}
+						<dt>Target</dt>
+						<dd><code>{prompt.to.checkout.path}</code></dd>
+					{/if}
 					<dt>Message</dt>
 					<dd class="words">{prompt.text}</dd>
 				{/if}
@@ -303,7 +307,7 @@
 				</dd>
 			</dl>
 			{#if logic}<Source label="Python of {message}" code={logic.code} path="automation.py" />{/if}
-			{#if program && !settled}<InlineWarning>This runs outside Stampede’s sandbox and can do anything your account on this Host can.</InlineWarning>{/if}
+			{#if program && !settled}<InlineWarning>This Host program runs with your account’s full access, outside the limits of Logic.</InlineWarning>{/if}
 			{#each undelivered as incident (incident.occurrence.id)}
 				<div {@attach incident.occurrence.id === occurrence && reveal}><Held {incident} automation={automation.id} {zone} current={automation.revision} calls={works} /></div>
 			{/each}

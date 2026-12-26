@@ -187,8 +187,18 @@ test('a Project assistant is one across worktrees and Devices, and its Thread ke
 	await expect(target(page)).not.toContainText('while');
 	await expect(other.getByRole('tab', { name: /^General/ })).toHaveCount(1);
 
-	await send(other, 'Carry on here');
 	const ask = other.getByRole('dialog', { name: 'Continue in alpha?' });
+	await other.getByRole('tab', { name: /^General/ }).click({ button: 'right' });
+	await other.getByRole('menuitem', { name: 'New Session…' }).click();
+	const session = other.getByRole('dialog', { name: 'New Session' });
+	const handoff = session.getByRole('textbox', { name: 'Handoff' });
+	await handoff.fill('Keep the same checkout');
+	await session.getByRole('button', { name: 'Start Session' }).click();
+	await ask.getByRole('button', { name: 'Cancel' }).click();
+	await expect(handoff).toHaveValue('Keep the same checkout');
+	await session.getByRole('button', { name: 'Cancel' }).click();
+
+	await send(other, 'Carry on here');
 	await ask.getByRole('button', { name: 'Cancel' }).click();
 	await expect(drawer(other).getByRole('textbox', { name: 'Composer' })).toHaveValue('Carry on here');
 	await expect(drawer(page).getByText('Carry on here', { exact: true })).toHaveCount(0);

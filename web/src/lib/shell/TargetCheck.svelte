@@ -36,8 +36,8 @@
 	const here = $derived(focused && (labels.get(focused) ?? 'another Project'));
 
 	/** Whether the user must first settle where the Thread a Chat holds acts. Runs `proceed` once they have. */
-	export function divert(chatId: string, proceed: () => void): boolean {
-		const thread = threadOf(chatId);
+	export function divert(source: string | Thread, proceed: () => void): boolean {
+		const thread = typeof source === 'string' ? threadOf(source) : source;
 		if (settled || !thread?.target) return false;
 		if (thread.target.lost) {
 			void choose(thread, proceed);
@@ -100,43 +100,47 @@
 	}
 </script>
 
-<Dialog bind:open={confirming} title="Continue in {target && name(target.project, target.path)}?">
-	{#if asking && target}
-		<p>“{asking.thread.title}” works in {name(target.project, target.path)}, not in {here}, which you have open.</p>
-		<p class="path">{shortenHome(target.path, hostInfo())}</p>
-	{/if}
-	{#snippet actions()}
-		<Button onclick={() => (confirming = false)}>Cancel</Button>
-		{#if related}<Button onclick={() => ((confirming = false), onnewthread())}>New Thread in {here}</Button>{/if}
-		<Button variant="primary" onclick={agree}>Continue</Button>
-	{/snippet}
-</Dialog>
-
-<Dialog bind:open={choosing} title="Choose target" closeButton={false}>
-	{#if lost?.thread.target}
-		{@const { path, lost: why } = lost.thread.target}
-		<p>{why === 'replaced' ? 'Something else is now at' : 'Nothing is left at'} the path “{lost.thread.title}” worked in, so it does nothing until you choose where it goes on.</p>
-		<p class="path">{shortenHome(path, hostInfo())}</p>
-		{#if choices?.length}
-			<label for="{id}-target">Checkout</label>
-			<Select id="{id}-target" bind:value={token}>
-				<option disabled value="">Select a checkout…</option>
-				{#each choices as choice (choice.token)}<option value={choice.token}>{name(choice.project, choice.path)}{choice.same ? ' (moved)' : ''}</option>{/each}
-			</Select>
-			{#if chosen}<p class="path">{shortenHome(chosen.path, hostInfo())}</p>{/if}
-			<p>Automations you approved for the old one stay as they are until you review them again.</p>
-		{:else if choices}
-			<InlineWarning>No checkout of this Project could be verified. Open one, then try again.</InlineWarning>
-		{:else if !error}
-			<Loading label="Looking for checkouts…" />
+{#if confirming}
+	<Dialog bind:open={confirming} title="Continue in {target && name(target.project, target.path)}?">
+		{#if asking && target}
+			<p>“{asking.thread.title}” works in {name(target.project, target.path)}, not in {here}, which you have open.</p>
+			<p class="path">{shortenHome(target.path, hostInfo())}</p>
 		{/if}
-	{/if}
-	{#if error}<InlineWarning role="alert">{error}</InlineWarning>{/if}
-	{#snippet actions()}
-		<Button onclick={() => (choosing = false)}>Cancel</Button>
-		<Button variant="primary" disabled={!chosen || busy} {busy} onclick={use}>Use checkout</Button>
-	{/snippet}
-</Dialog>
+		{#snippet actions()}
+			<Button onclick={() => (confirming = false)}>Cancel</Button>
+			{#if related}<Button onclick={() => ((confirming = false), onnewthread())}>New Thread in {here}</Button>{/if}
+			<Button variant="primary" onclick={agree}>Continue</Button>
+		{/snippet}
+	</Dialog>
+{/if}
+
+{#if choosing}
+	<Dialog bind:open={choosing} title="Choose target" closeButton={false}>
+		{#if lost?.thread.target}
+			{@const { path, lost: why } = lost.thread.target}
+			<p>{why === 'replaced' ? 'Something else is now at' : 'Nothing is left at'} the path “{lost.thread.title}” worked in, so it does nothing until you choose where it goes on.</p>
+			<p class="path">{shortenHome(path, hostInfo())}</p>
+			{#if choices?.length}
+				<label for="{id}-target">Checkout</label>
+				<Select id="{id}-target" bind:value={token}>
+					<option disabled value="">Select a checkout…</option>
+					{#each choices as choice (choice.token)}<option value={choice.token}>{name(choice.project, choice.path)}{choice.same ? ' (moved)' : ''}</option>{/each}
+				</Select>
+				{#if chosen}<p class="path">{shortenHome(chosen.path, hostInfo())}</p>{/if}
+				<p>Automations you approved for the old one stay as they are until you review them again.</p>
+			{:else if choices}
+				<InlineWarning>No checkout of this Project could be verified. Open one, then try again.</InlineWarning>
+			{:else if !error}
+				<Loading label="Looking for checkouts…" />
+			{/if}
+		{/if}
+		{#if error}<InlineWarning role="alert">{error}</InlineWarning>{/if}
+		{#snippet actions()}
+			<Button onclick={() => (choosing = false)}>Cancel</Button>
+			<Button variant="primary" disabled={!chosen || busy} {busy} onclick={use}>Use checkout</Button>
+		{/snippet}
+	</Dialog>
+{/if}
 
 <style>
 	p {

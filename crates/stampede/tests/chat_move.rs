@@ -452,6 +452,7 @@ async fn a_thread_and_its_approved_calls_stay_with_one_checkout_until_the_user_c
     let kept = automations::arrange(&server, &chat, automations::glow(&id, "09:00", json!("porch"))).await;
     let redirected = automations::arrange(&server, &chat, automations::glow(&id, "10:00", json!("porch"))).await;
 
+    let send = automations::arrange(&server, &chat, json!({ "action": "propose", "send": { "to": "this", "text": "Check this tree.", "reopen": true }, "in_minutes": 180 })).await;
     // Another Device working elsewhere and closing the target leave both the Thread and what was approved alone.
     control(phone, json!({ "type": "thread.create", "assistantId": automations::get(&server, &kept).await["assistant"], "title": "Main", "projectId": main })).await;
     next_control(phone, "thread.created").await;
@@ -470,7 +471,7 @@ async fn a_thread_and_its_approved_calls_stay_with_one_checkout_until_the_user_c
     assert_eq!((&lost["target"]["project"], &lost["target"]["lost"], &lost["chatId"]), (tree, &json!("replaced"), &json!(chat)));
     assert_eq!((record(&server, &chat)["dormant"].clone(), record(&server, &chat)["queued"].clone()), (json!(true), json!(["Remind me to water the ferns."])));
     automations::set_clock(&root, NINE + 60 * MINUTE);
-    for id in [&redirected, &checked] {
+    for id in [&redirected, &checked, &send] {
         let stopped = automations::until(&server, id, |shown| shown["status"] == "proposed").await;
         assert!(stopped["held"].as_str().unwrap().ends_with("is no longer the checkout this was for."), "{stopped}");
         assert!(stopped["latest"].is_null() || stopped["latest"]["outcome"] == "blocked", "{stopped}");
@@ -489,8 +490,20 @@ async fn a_thread_and_its_approved_calls_stay_with_one_checkout_until_the_user_c
     }).await.expect("the waiting message was never sent");
 
     // The approval was for the old checkout, so the new one needs its own.
+    assert!(automations::act(&server, &send, json!({ "action": "approve", "revision": 1 })).await.is_err());
+    automations::act(&server, &send, json!({ "action": "rebind", "revision": 1 })).await.unwrap();
+    let rebound = automations::get(&server, &send).await;
+    assert_eq!((&rebound["status"], &rebound["steps"][0]["to"]["checkout"]["path"]), (&json!("proposed"), &json!(repo)));
     automations::act(&server, &redirected, json!({ "action": "rebind", "revision": 1 })).await.unwrap();
     let again = automations::get(&server, &redirected).await;
     assert_eq!((&again["status"], &again["steps"][0]["project"]["id"]), (&json!("proposed"), main));
     assert_eq!(automations::calls(&lamp), 1);
+
+    git(&repo, &["worktree", "add", "-q", "nested", "-b", "nested"]);
+    control(laptop, json!({ "type": "project.open", "path": repo.join("nested") })).await;
+    let nested = next_control(laptop, "project.opened").await["projectId"].clone();
+    for argument in [nested, json!(repo.join("nested/lamp"))] {
+        let refused = automations::call(&server, &chat, automations::glow(&id, "11:00", argument)).await;
+        assert_eq!(refused["content"][0]["text"], elsewhere["content"][0]["text"]);
+    }
 }

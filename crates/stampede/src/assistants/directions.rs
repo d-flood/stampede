@@ -265,7 +265,7 @@ impl Assistants {
             };
             let free = self.chats.takes_turn(&chat.id);
             if !free && !chat.dormant && chat.location_error.is_none() { continue; }
-            let held = self.hindrance(assistant, &chat, next).await;
+            let held = self.hindrance(assistant, linked, &chat, next).await;
             if held != next.problem {
                 let (direction, problem) = (next.id.clone(), held.clone());
                 self.write(move |db| db.execute("UPDATE directions SET problem = ? WHERE id = ? AND state = 'queued'", params![problem, direction]).map(|_| ())).await?;
@@ -278,11 +278,12 @@ impl Assistants {
     }
 
     /// What keeps a free Chat from getting a message until the user acts.
-    async fn hindrance(self: &Arc<Self>, assistant: &Assistant, chat: &Chat, next: &Directed) -> Option<String> {
+    async fn hindrance(self: &Arc<Self>, assistant: &Assistant, linked: &Linked, chat: &Chat, next: &Directed) -> Option<String> {
         if chat.ended.is_some() || chat.gone { return Some(ENDED.to_owned()); }
         if let Some(error) = &chat.location_error { return Some(error.clone()); }
         if chat.dormant && !next.reopens { return Some(ASLEEP.to_owned()); }
-        if !chat.dormant && next.created <= chat.status_since as i64 && let Some(cut) = self.chats.cut_short(&chat.id) {
+        if !chat.dormant && !linked.directions.iter().any(|direction| direction.state == Progress::Queued && direction.created > chat.status_since as i64)
+            && let Some(cut) = self.chats.cut_short(&chat.id) {
             return Some(format!("Waits, as the last turn didn’t finish. {cut}"));
         }
         match self.whole(assistant).await {

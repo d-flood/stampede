@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use tokio::{sync::{oneshot, watch}, time::timeout};
 
 use super::pool::{self, Daemon};
-use crate::assistants::integrations;
-use crate::chats::{delegation, html, questions, scoped, terminal_tools};
+use crate::assistants::home;
+use crate::chats::{delegation, errand::Errand, html, questions, scoped, terminal_tools};
 
 const PATH: &str = "/mcp/opencode";
 const SESSION: &str = "ai.opencode/sessionID";
@@ -32,7 +32,8 @@ pub(crate) fn listening(port: u16) {
 
 /// Gives the Location of `directory` on `daemon` Stampede's MCP server, unless it's already connected there on
 /// Stampede's current port.
-pub(super) async fn register(daemon: &Daemon, directory: &Path) -> io::Result<()> {
+pub(super) async fn register(daemon: &Daemon, directory: &Path, errand: Option<&Errand>) -> io::Result<()> {
+    if errand.is_some_and(|errand| errand.alone) { return Ok(()); }
     let mut ready = PORT.subscribe();
     // OpenCode dials the route before answering the PUT, which would hang until Stampede serves.
     let port = match timeout(READY, ready.wait_for(Option::is_some)).await {
@@ -48,7 +49,7 @@ pub(super) async fn register(daemon: &Daemon, directory: &Path) -> io::Result<()
         let connected = servers["data"].as_array().into_iter().flatten().any(|server| server["name"] == html::SERVER && server["status"]["status"] == "connected");
         if connected { return Ok(()); }
     }
-    let config = json!({ "config": {
+    let mut config = json!({ "config": {
         "type": "remote",
         "url": format!("http://127.0.0.1:{port}{PATH}"),
         "headers": { "Authorization": format!("Bearer {}", daemon.mcp_token) },
@@ -57,6 +58,7 @@ pub(super) async fn register(daemon: &Daemon, directory: &Path) -> io::Result<()
         "protocol": "legacy",
         "timeout": { "execution": EXECUTION },
     } });
+    if errand.is_some() { config["config"]["headers"]["X-Stampede-Errand"] = json!("1"); }
     daemon.call(Method::PUT, &format!("/api/experimental/mcp/{}", html::SERVER), &location, Some(config)).await?;
     registered.insert(directory.into_owned(), port);
     daemon.persist(&registered)
@@ -93,6 +95,7 @@ pub(crate) async fn serve(State(state): State<crate::AppState>, method: Method, 
             "serverInfo": { "name": html::SERVER, "version": env!("CARGO_PKG_VERSION") },
         }),
         "ping" => json!({}),
+        "tools/list" if headers.contains_key("x-stampede-errand") => json!({ "tools": [home::reader()] }),
         "tools/list" => {
             let mut tools = html::tools();
             tools.extend(state.stampede_browser.tools().await);
@@ -121,8 +124,8 @@ async fn call(state: crate::AppState, daemon: Arc<Daemon>, params: Value) -> Val
     if let Some(reason) = state.chats.overstepped(&chat.id, &name, &arguments).or_else(|| html::refusal(&chat, &name, &arguments)) {
         return error(reason);
     }
-    if [integrations::TOOL, integrations::USE].contains(&name.as_str()) && chat.agent_session.as_deref() != session {
-        return error(integrations::DELEGATED);
+    if chat.agent_session.as_deref() != session && scoped::find(&name).is_some() && name != super::super::project_search::TOOL {
+        return error("This tool is unavailable in delegated chats. Return your result to the calling agent.");
     }
     // Dropping the request drops `_hangup`, which stops a call still running.
     let (_hangup, hung_up) = oneshot::channel::<()>();

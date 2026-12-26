@@ -110,6 +110,7 @@ test('a Thread keeps its earlier messages through a closed Chat and a reviewed n
 	const history = () => [...document.querySelectorAll('[data-earlier] :is(.text, h3)')].map((node) => node.textContent?.trim());
 	await expect.poll(history).toEqual(['First', 'Second', 'New Claude Code Session', 'Third', 'Fourth']);
 
+	updateAssistants([{ id: 'home', scope: 'home', defaultRig: 'Claude', revision: 2, threads: [{ ...thread }] }]);
 	await drawer.getByRole('button', { name: 'New Session…' }).click();
 	const dialog = page.getByRole('dialog', { name: 'New Session' });
 	const start = dialog.getByRole('button', { name: 'Start Session' });
@@ -156,6 +157,7 @@ test('a Thread keeps its earlier messages through a closed Chat and a reviewed n
 	await expect.element(naming.getByText('The Agent still keeps its own record of the conversation, and so does your History.')).toBeVisible();
 	await naming.getByRole('button', { name: 'Create' }).click();
 	expect(send).toHaveBeenLastCalledWith({ type: 'thread.create', assistantId: 'home', title: 'Surprise', temporary: true });
+	await expect.element(naming.getByRole('button', { name: 'Create' })).toBeDisabled();
 });
 
 test('removing a Thread carries out only the preview the user last saw', async () => {

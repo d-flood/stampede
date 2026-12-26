@@ -247,7 +247,7 @@ fn reply(request: &Value, args: &ChatToolsArgs) -> Option<Value> {
         Some("ping") => json!({}),
         Some("tools/list") => {
             let chat = record(args);
-            let mut tools = tools();
+            let mut tools = if chat.as_ref().is_some_and(|chat| chat.errand.is_some()) { vec![crate::assistants::home::reader()] } else { tools() };
             if let Some(chat) = &chat {
                 tools.retain(|tool| unavailable(chat, tool["name"].as_str().unwrap_or_default()).is_none());
             }

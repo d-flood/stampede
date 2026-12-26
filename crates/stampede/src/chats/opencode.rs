@@ -259,7 +259,7 @@ struct Tools {
     denied: Vec<&'static str>,
     instructions: String,
     side_run: bool,
-    errand: bool,
+    errand: Option<super::errand::Errand>,
 }
 
 impl Tools {
@@ -268,14 +268,15 @@ impl Tools {
         if let Some(duty) = chat.duty {
             instructions.push_str(&format!("\n\nYour `epic` tool's actions: {}", crate::cli::description(duty)));
         }
-        Self { chat: chat.id.clone(), denied: html::denied(chat), instructions, side_run: false, errand: chat.errand.is_some() }
+        Self { chat: chat.id.clone(), denied: html::denied(chat), instructions, side_run: false, errand: chat.errand.clone() }
     }
 }
 
 /// The Session's own permission rules for a mode, which OpenCode applies after its agent's, the last match winning. A
 /// denied tool is one OpenCode hides from the model.
 fn permissions(mode: &str, data_dir: &Path, env: &BTreeMap<String, String>, tools: &Tools) -> Value {
-    if tools.errand {
+    if let Some(errand) = &tools.errand {
+        if errand.alone { return json!([{ "action": "*", "resource": "*", "effect": "deny" }]); }
         return json!([
             { "action": "*", "resource": "*", "effect": "deny" },
             { "action": format!("{}_{}", html::SERVER, super::errand::TOOL), "resource": "*", "effect": "allow" },
@@ -434,7 +435,7 @@ pub(super) async fn side_question(data_dir: &Path, chat: &Chat, env: &BTreeMap<S
     let id = chat.agent_session.as_deref().ok_or_else(|| io::Error::other("No Side question Session"))?;
     let mut opened = establish(data_dir.to_owned(), chat.cwd.clone(), env.clone(), chat.settings.chosen.clone(), Some(id.to_owned()), tools).await?;
     let daemon = &opened.connection.lease.daemon;
-    mcp::register(daemon, &chat.cwd).await?;
+    mcp::register(daemon, &chat.cwd, chat.errand.as_ref()).await?;
     let path = |rest: &str| format!("/api/session/{id}{rest}");
     daemon.call(Method::POST, &path("/prompt"), &[], Some(json!({ "id": message_id(), "text": prompt, "files": [], "delivery": "steer" }))).await?;
     let mut text = String::new();
@@ -1125,8 +1126,9 @@ impl Live {
     fn register(&self) {
         let Some(connection) = &self.connection else { return };
         let (daemon, cwd) = (Arc::clone(&connection.lease.daemon), self.transcript.cwd.clone());
+        let errand = self.tools.errand.clone();
         tokio::spawn(async move {
-            if let Err(error) = mcp::register(&daemon, &cwd).await { eprintln!("cannot give OpenCode Stampede's tools: {error}"); }
+            if let Err(error) = mcp::register(&daemon, &cwd, errand.as_ref()).await { eprintln!("cannot give OpenCode Stampede's tools: {error}"); }
         });
     }
 
@@ -1179,7 +1181,7 @@ impl Live {
     /// Enqueues the prompt of the user Item at `index`, steering a turn already running; OpenCode's acceptance doesn't mean
     /// the turn is done.
     async fn prompt(&mut self, index: usize, text: String, images: Vec<Image>) -> io::Result<()> {
-        if let Some(connection) = &self.connection && let Err(error) = mcp::register(&connection.lease.daemon, &self.transcript.cwd).await {
+        if let Some(connection) = &self.connection && let Err(error) = mcp::register(&connection.lease.daemon, &self.transcript.cwd, self.tools.errand.as_ref()).await {
             eprintln!("cannot give OpenCode Stampede's tools: {error}");
         }
         let id = message_id();

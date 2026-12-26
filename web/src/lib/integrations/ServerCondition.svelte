@@ -85,7 +85,7 @@
 			<InlineWarning>{server.storage.problem}</InlineWarning>
 		{:else}
 			<p>Kept in this Host’s {server.storage.place}. Chats and other servers never get them.</p>
-			{#each server.credentials as credential (credential.name)}
+			{#each server.credentials as credential (`${revision}:${credential.name}:${credential.savedAt}`)}
 				<CredentialField {integrationId} {revision} {credential} recipient={recipient(credential.name)} />
 			{/each}
 		{/if}

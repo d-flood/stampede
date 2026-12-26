@@ -223,7 +223,7 @@ One executable file kept for an Assistant, which only the user can run, in a Ter
 _Avoid_: Automation, Skill, staged command
 
 **MCP server**:
-A local program or remote service that gives Home tools. Approving one lets Stampede connect and list its tools; Home may use only those the user turns on, and only for as long as their definitions stay the same. An update keeps the revision it replaces until it works, and a server turned off is neither used nor contacted.
+A local program or remote service that gives an Assistant tools. Approving one lets Stampede connect and list its tools. The Assistant may use only those the user turns on, and only for as long as their definitions stay the same. An update keeps the revision it replaces until it works, and a server turned off is neither used nor contacted.
 _Avoid_: plugin, connector, extension
 
 **Setup**:
@@ -263,7 +263,7 @@ What an Assistant has learned and can recall when relevant, distinct from the co
 _Avoid_: Session history, transcript
 
 **Recall by meaning**:
-An option, off until the user turns it on, for an Assistant to find memories that say something in other words, besides those that share words with a message. A small model on the Host does it, and turning it off removes the model without touching any memory.
+An option, off until the user turns it on, for Home to find memories that say something in other words, besides those that share words with a message. A small model on the Host does it, and turning it off removes the model without touching any memory.
 _Avoid_: semantic search, embeddings, vector database
 
 **Memory consolidation**:
@@ -303,7 +303,7 @@ What an Automation leaves in the Thread or Chat its user chose, shown there to t
 _Avoid_: message, prompt, result
 
 **Automation approval**:
-The user's revocable authorization for one revision of an Automation to perform specific unattended actions on named targets, independent of a Chat's Desktop access. For a call to an MCP server it names the exact server revision, program, tool and arguments, and ends when any of them changes. For Logic it also names the Python, and for a Host program every file it pins. Turning the tool on for Home is not that approval.
+The user's revocable authorization for one revision of an Automation to perform specific unattended actions on named targets, independent of a Chat's Desktop access. For a call to an MCP server it names the exact server revision, program, tool and arguments, and ends when any of them changes. For Logic it also names the Python, and for a Host program every file it pins. An Assistant needs separate approval for unattended use.
 _Avoid_: Desktop access, Rig permission
 
 ### Pages

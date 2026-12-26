@@ -18,7 +18,7 @@ pub enum Task {
     /// Kept as an Automation that still needs the user's approval.
     Reminder { message: String, trigger: Trigger },
     /// `path` is where the user saw that its Project is.
-    Linked { path: String, task: linked::Task },
+    Linked { path: String, #[serde(default)] fingerprint: String, task: linked::Task },
 }
 
 #[derive(Deserialize)]
@@ -86,8 +86,8 @@ pub async fn keep(State(state): State<AppState>, Param(id): Param<String>, Json(
             state.automations.keep(id.clone(), &assistant, message, trigger, thread.map(|thread| Place::new(Kind::Thread, thread.id.clone()))).await?;
             Ok(Json(Kept::Reminder(id)))
         }
-        (Task::Linked { path, task }, Some(thread)) => {
-            linked::keep(&state, id.clone(), &assistant, thread, &path, task).await.map_err(conflict)?;
+        (Task::Linked { path, fingerprint, task }, Some(thread)) => {
+            linked::keep(&state, id.clone(), &assistant, thread, &path, &fingerprint, task).await.map_err(conflict)?;
             Ok(Json(Kept::Linked(id)))
         }
         (Task::Linked { .. }, None) => Err(conflict("Choose the Thread that keeps this Linked Chat.".to_owned())),

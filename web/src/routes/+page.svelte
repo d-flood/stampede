@@ -492,7 +492,8 @@
 	const launching = sessionStorage.getItem('launched') !== deviceId();
 	sessionStorage.setItem('launched', deviceId());
 	let phoneReady = false;
-	if (queryProject && queryTab) attend(queryProject, queryTab);
+	let pendingThread = queryProject && inDrawer(queryProject) ? queryTab : null;
+	if (!pendingThread && queryProject && queryTab) attend(queryProject, queryTab);
 
 	onMount(() => {
 		// Restoring Tabs can fail after mount. Keep the guard until they've had time to render.
@@ -876,6 +877,11 @@
 		listed = true;
 		if (!projects.length) device.send({ type: 'picker.list' });
 		for (const project of opened) staleGit.add(project.id);
+		if (pendingThread) {
+			const tab = pendingThread;
+			pendingThread = null;
+			void tick().then(() => attend(queryProject!, tab));
+		}
 		if (querySource) {
 			void openSource(querySource);
 			querySource = null;
@@ -2242,6 +2248,7 @@
 	project={focused}
 	labels={projectLabels}
 	ontarget={(thread) => targetCheck?.choose(thread)}
+	divert={(thread, proceed) => !!targetCheck?.divert(thread, proceed)}
 	status={chatStatus}
 	{marks}
 	onclosechat={closeChat}

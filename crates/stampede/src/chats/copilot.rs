@@ -461,7 +461,11 @@ async fn open_session(client: &Client, data_dir: &Path, chat: &Chat, readable: V
     server["timeout"] = json!(86400000);
     let servers = serde_json::from_value(json!({ html::SERVER: server }))?;
     let stampede = SystemMessageConfig::new().with_content(html::instructions(data_dir, Some(chat)));
-    let allowed = chat.errand.as_ref().map(|_| ToolSet::new().add_mcp(&format!("{}-{}", html::SERVER, super::errand::TOOL)).map(|tools| tools.to_vec())).transpose().map_err(io::Error::other)?;
+    let allowed = match &chat.errand {
+        None => None,
+        Some(errand) if errand.alone => Some(Vec::new()),
+        Some(_) => Some(ToolSet::new().add_mcp(&format!("{}-{}", html::SERVER, super::errand::TOOL)).map_err(io::Error::other)?.to_vec()),
+    };
     let tools = |group: SessionToolOptions| match &allowed {
         Some(allowed) => group.with_available_tools(allowed),
         None => group.with_excluded_tools(["ask_user"]),

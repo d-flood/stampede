@@ -140,6 +140,16 @@ struct Message {
     evidence: Evidence,
 }
 
+impl Message {
+    fn fresh(&self, db: &Transaction, assistant: &str) -> rusqlite::Result<()> {
+        let queued: bool = db.query_row("SELECT EXISTS (SELECT 1 FROM noted n JOIN threads t ON t.id = n.thread
+            WHERE t.removed IS NULL AND n.assistant = ? AND n.thread = ? AND n.epoch = ? AND n.message = ? AND n.at = ?)",
+            params![assistant, self.evidence.thread, self.evidence.epoch, self.key, self.at], |row| row.get(0))?;
+        if !queued { return refuse(OVERTAKEN); }
+        memory::fresh(db, assistant, &self.evidence, false)
+    }
+}
+
 /// What a pass was started under.
 struct Claim {
     pass: String,
@@ -269,7 +279,7 @@ impl Assistants {
         struct Noted { thread: String, epoch: i64, key: String, at: i64, title: String, chat: Option<String>, sessions: Vec<SessionKey> }
         let id = assistant.to_owned();
         let noted = self.write(move |db| {
-            db.execute(&format!("DELETE FROM noted WHERE assistant = ?1 AND EXISTS (SELECT 1 FROM evidence e JOIN exclusions x ON x.assistant = ?1 AND {} WHERE e.thread = noted.thread AND e.epoch = noted.epoch)",
+            db.execute(&format!("DELETE FROM noted WHERE assistant = ?1 AND EXISTS (SELECT 1 FROM evidence e JOIN excluded_roots x ON x.assistant = ?1 AND {} WHERE e.thread = noted.thread AND e.epoch = noted.epoch)",
                 scope::within("e", "x.project", "x.path", "?2")), params![id, std::path::MAIN_SEPARATOR_STR])?;
             let mut sessions = db.prepare("SELECT agent, store, session_id FROM sessions WHERE thread = ? AND epoch = ? ORDER BY position DESC")?;
             let mut noted = db.prepare("SELECT n.thread, n.epoch, n.message, n.at, t.title, CASE WHEN t.epoch = n.epoch THEN t.chat END FROM noted n JOIN threads t ON t.id = n.thread WHERE n.assistant = ? ORDER BY n.due, n.rowid LIMIT ?")?;
@@ -330,8 +340,8 @@ impl Assistants {
 
     async fn pass(self: &Arc<Self>, automations: &Arc<Automations>, id: &str, claim: &Claim, messages: Vec<Message>) -> io::Result<(Outcome, Option<Tokens>)> {
         let chats = &automations.conversations.chats;
-        let directory = self.errand_directory(id)?;
         let errand = Errand { revision: claim.scope, project: None, alone: true };
+        let directory = self.errand_directory(id, &errand)?;
         let chat = match chats.start_errand(Owner::Assistant(id.to_owned()), &directory, &claim.rig, &claim.pass, errand).await {
             Ok(chat) => Closing { chats: Arc::clone(chats), id: chat.id },
             Err(error) => return Ok((Outcome::Failed(format!("{} couldn't start: {error}", claim.rig.name)), None)),
@@ -363,7 +373,7 @@ impl Assistants {
             if automations.paused() || !stands(db, &id, &claim, true)? { return Ok(None); }
             let mut kept = Vec::new();
             for message in messages {
-                match memory::fresh(db, &id, &message.evidence) {
+                match message.fresh(db, &id) {
                     Ok(()) => kept.push(message),
                     Err(error) if refused(&error).is_some() => forgo(db, &message)?,
                     Err(error) => return Err(error),
@@ -472,8 +482,8 @@ fn prompt(messages: &[Message], usable: &[Fact]) -> rusqlite::Result<String> {
 fn merge(db: &Transaction, assistant: &str, given: &Given, change: Proposed, now: i64) -> rusqlite::Result<Option<(&'static str, String, i64)>> {
     let Some(message) = change.message.checked_sub(1).and_then(|index| given.messages.get(index)) else { return Ok(None) };
     let Ok(content) = memory::checked(&change.text) else { return Ok(None) };
-    if learning::barred(&content).is_some() || !learning::wrote(&message.text, &change.quote) { return Ok(None); }
-    memory::fresh(db, assistant, &message.evidence)?;
+    if !learning::wrote(&message.text, &change.quote) { return Ok(None); }
+    message.fresh(db, assistant)?;
     let origin = if change.basis == Basis::Stated && learning::rests(&content, &message.text) { Origin::Stated } else { Origin::Inferred };
 
     let known = facts(db, assistant)?;

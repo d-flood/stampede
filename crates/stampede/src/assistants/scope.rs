@@ -52,7 +52,7 @@ impl Scope {
                     host.assistants.steady(&thread)?;
                     let (mut projects, barred) = host.sessions.kin(family).await.map_err(|error| error.to_string())?;
                     if !projects.iter().any(|project| project.id == target.project) { projects.push(Known { id: target.project.clone(), path: target.path.clone(), parent: None }); }
-                    return Ok(Self { caller, projects, drawer: false, barred, excluded: 0 });
+                    return Ok(Self { caller, projects, drawer: false, barred, excluded: 0 }.protect(host));
                 }
                 Self::whole(host, &assistant, caller).await
             }
@@ -62,10 +62,21 @@ impl Scope {
 
     /// Every Project the user hasn't excluded, along with the Drawer.
     async fn whole(host: &Conversations, assistant: &Assistant, caller: Caller) -> Result<Self, String> {
-        let barred: Vec<_> = assistant.excluded.iter().map(|project| PathBuf::from(&project.path)).collect();
-        let known = host.sessions.known().await.map_err(|error| error.to_string())?;
-        let projects = known.into_iter().filter(|project| !assistant.excludes(project)).collect();
-        Ok(Self { caller, projects, drawer: true, excluded: barred.len(), barred })
+        let projects = host.sessions.known().await.map_err(|error| error.to_string())?;
+        let mut barred: Vec<_> = assistant.excluded.iter().flat_map(Excluded::roots).collect();
+        for project in &projects {
+            if assistant.excludes(project) { barred.push(PathBuf::from(&project.path)); }
+        }
+        Ok(Self { caller, projects, drawer: true, excluded: assistant.excluded.len(), barred }.protect(host))
+    }
+
+    fn protect(mut self, host: &Conversations) -> Self {
+        let private = host.assistants.dir();
+        self.barred.push(paths::canonicalize(private).unwrap_or_else(|_| private.to_owned()));
+        self.barred.sort();
+        self.barred.dedup();
+        self.projects.retain(|project| !self.barred.iter().any(|root| Path::new(&project.path).starts_with(root)));
+        self
     }
 
     /// What an Automation's Chat may read, which ends with any change to what its Assistant may.
@@ -75,7 +86,7 @@ impl Scope {
         let mut scope = match assistant.family() {
             Some(family) => {
                 let (projects, barred) = host.sessions.kin(family).await.map_err(|error| error.to_string())?;
-                Self { caller, projects, drawer: false, barred, excluded: 0 }
+                Self { caller, projects, drawer: false, barred, excluded: 0 }.protect(host)
             }
             None => Self::whole(host, &assistant, caller).await?,
         };
@@ -121,11 +132,11 @@ impl Scope {
     }
 
     /// Which catalogued Sessions the caller may see. An Assistant's own are left out, as they repeat what it was supplied.
-    pub fn admitted(&self, host: &Conversations) -> Admitted {
+    pub fn admitted(&self) -> Admitted {
         Admitted {
             projects: self.projects.iter().map(|project| project.owner().to_owned()).collect(),
             drawer: self.drawer,
-            barred: self.barred.iter().cloned().chain([paths::canonicalize(host.assistants.dir()).unwrap_or_else(|_| host.assistants.dir().to_owned())]).collect(),
+            barred: self.barred.clone(),
         }
     }
 
@@ -156,12 +167,21 @@ pub fn root(project: &Known) -> Result<PathBuf, String> {
 pub struct Excluded {
     pub id: String,
     pub path: String,
+    #[serde(skip)]
+    repository: Option<String>,
+    #[serde(skip)]
+    worktrees: Vec<PathBuf>,
 }
 
 impl Excluded {
+    fn roots(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        std::iter::once(PathBuf::from(&self.path)).chain(self.worktrees.iter().cloned())
+    }
+
     /// Whether a Project is this one, a worktree of it, or inside it.
     pub(super) fn covers(&self, project: &Known) -> bool {
-        project.id == self.id || project.owner() == self.id || Path::new(&project.path).starts_with(&self.path)
+        project.id == self.id || project.owner() == self.id || self.roots().any(|root| Path::new(&project.path).starts_with(root))
+            || self.repository.as_ref().is_some_and(|repository| project.repository().as_ref() == Some(repository))
     }
 }
 
@@ -245,23 +265,30 @@ impl Assistants {
 
     /// Changes whether Home may be supplied from a Project. Excluding it also stops the turns and withdraws the drafts,
     /// waiting follow-ups and unstarted Linked Chats of Threads that hold its material; the Project's own Chats carry on.
-    pub async fn exclude(&self, project: &Known, excluded: bool) -> io::Result<()> {
-        let project = Excluded { id: project.id.clone(), path: project.path.clone() };
+    async fn exclude(&self, project: Known, known: Vec<Known>, excluded: bool) -> io::Result<()> {
         let holding = self.write(move |db| {
             let changed = if excluded {
-                db.execute("INSERT OR IGNORE INTO exclusions(assistant, project, path) SELECT id, ?, ? FROM assistants WHERE scope = 'home'", params![project.id, project.path])?
+                let repository = project.repository();
+                let inserted = db.execute("INSERT OR IGNORE INTO exclusions(assistant, project, path, repository) SELECT id, ?, ?, ? FROM assistants WHERE scope = 'home'", params![project.id, project.path, repository])?;
+                if inserted > 0 {
+                    for other in known.iter().filter(|other| other.id != project.id && (other.owner() == project.id || repository.is_some() && other.repository() == repository)) {
+                        db.execute("INSERT INTO excluded_worktrees SELECT id, ?, ?, ? FROM assistants WHERE scope = 'home'", params![project.id, other.id, other.path])?;
+                    }
+                }
+                inserted
             } else {
                 db.execute("DELETE FROM exclusions WHERE project = ?", [&project.id])?
             };
             if changed == 0 { return Ok(Vec::new()); }
             db.execute("UPDATE assistants SET scope_revision = scope_revision + 1, drafted = drafted + 1 WHERE scope = 'home'", [])?;
             if !excluded { return Ok(Vec::new()); }
-            let holds = format!("SELECT e.thread FROM evidence e JOIN threads t ON t.id = e.thread AND t.epoch = e.epoch WHERE {}", from("e"));
-            db.execute(&format!("UPDATE drafts AS d SET status = 'withdrawn' WHERE status = 'open' AND (thread IN ({holds}) OR {})", from("d")), params![project.id, project.path, std::path::MAIN_SEPARATOR_STR])?;
-            db.execute(&format!("UPDATE linked_chats AS l SET state = 'withdrawn', problem = NULL WHERE state IN ('queued', 'starting') AND (thread IN ({holds}) OR {})", from("l")), params![project.id, project.path, std::path::MAIN_SEPARATOR_STR])?;
-            db.execute(&format!("UPDATE directions SET state = 'withdrawn', problem = 'the user excluded a Project' WHERE state IN ('asking', 'queued') AND (thread IN ({holds}) OR linked IN (SELECT id FROM linked_chats l WHERE {}))", from("l")), params![project.id, project.path, std::path::MAIN_SEPARATOR_STR])?;
+            let home = "SELECT t.id FROM threads t JOIN assistants a ON a.id = t.assistant WHERE a.scope = 'home'";
+            let holds = format!("SELECT e.thread FROM evidence e JOIN threads t ON t.id = e.thread AND t.epoch = e.epoch WHERE t.id IN ({home}) AND {}", from("e"));
+            db.execute(&format!("UPDATE drafts AS d SET status = 'withdrawn' WHERE status = 'open' AND thread IN ({home}) AND (thread IN ({holds}) OR {})", from("d")), params![project.id, std::path::MAIN_SEPARATOR_STR])?;
+            db.execute(&format!("UPDATE linked_chats AS l SET state = 'withdrawn', problem = NULL WHERE state IN ('queued', 'starting') AND thread IN ({home}) AND (thread IN ({holds}) OR {})", from("l")), params![project.id, std::path::MAIN_SEPARATOR_STR])?;
+            db.execute(&format!("UPDATE directions SET state = 'withdrawn', problem = 'the user excluded a Project' WHERE state IN ('asking', 'queued') AND (thread IN ({holds}) OR linked IN (SELECT id FROM linked_chats l WHERE l.thread IN ({home}) AND {}))", from("l")), params![project.id, std::path::MAIN_SEPARATOR_STR])?;
             let mut chats = db.prepare(&format!("SELECT chat FROM threads WHERE chat IS NOT NULL AND id IN ({holds})"))?;
-            chats.query_map(params![project.id, project.path, std::path::MAIN_SEPARATOR_STR], |row| row.get::<_, String>(0))?.collect()
+            chats.query_map(params![project.id, std::path::MAIN_SEPARATOR_STR], |row| row.get::<_, String>(0))?.collect()
         }).await?;
         for chat in holding {
             if !self.chats.idle(&chat) { self.chats.interrupt(&chat); }
@@ -299,9 +326,8 @@ pub(super) fn keep(db: &Transaction, source: &Source) -> rusqlite::Result<String
     Ok(id)
 }
 
-/// Whether a row's `project` or `path` lies in the excluded Project `?1` rooted at `?2`, where `?3` separates path components.
 fn from(row: &str) -> String {
-    within(row, "?1", "?2", "?3")
+    format!("EXISTS (SELECT 1 FROM excluded_roots x WHERE x.source = ?1 AND {})", within(row, "x.project", "x.path", "?2"))
 }
 
 /// Whether a row's `project` or `path` lies in the Project with id `project` rooted at `root`, all but `row` being SQL expressions.
@@ -314,14 +340,19 @@ pub(super) fn unchanged(db: &Transaction, thread: &str, revision: i64) -> rusqli
 }
 
 pub(super) fn excluded(db: &Connection, assistant: &str) -> rusqlite::Result<Vec<Excluded>> {
-    let mut excluded = db.prepare_cached("SELECT project, path FROM exclusions WHERE assistant = ? ORDER BY path")?;
-    excluded.query_map([assistant], |row| Ok(Excluded { id: row.get(0)?, path: row.get(1)? }))?.collect()
+    let mut excluded = db.prepare_cached("SELECT project, path, repository FROM exclusions WHERE assistant = ? ORDER BY path")?;
+    let mut roots = db.prepare_cached("SELECT path FROM excluded_worktrees WHERE assistant = ? AND source = ? ORDER BY path")?;
+    excluded.query_map([assistant], |row| {
+        let id: String = row.get(0)?;
+        let worktrees = roots.query_map([assistant, &id], |row| row.get::<_, String>(0).map(PathBuf::from))?.collect::<rusqlite::Result<_>>()?;
+        Ok(Excluded { id, path: row.get(1)?, repository: row.get(2)?, worktrees })
+    })?.collect()
 }
 
 pub(super) fn copied(db: &Connection, thread: &str, excluded: &[Excluded]) -> rusqlite::Result<Vec<Copied>> {
-    let mut held = db.prepare_cached(&format!("SELECT MAX(e.epoch = t.epoch) FROM evidence e JOIN threads t ON t.id = e.thread WHERE {} AND e.thread = ?4", from("e")))?;
+    let mut held = db.prepare_cached(&format!("SELECT MAX(e.epoch = t.epoch) FROM evidence e JOIN threads t ON t.id = e.thread WHERE {} AND e.thread = ?3", from("e")))?;
     excluded.iter().filter_map(|project| {
-        held.query_row(params![project.id, project.path, std::path::MAIN_SEPARATOR_STR, thread], |row| row.get::<_, Option<bool>>(0))
+        held.query_row(params![project.id, std::path::MAIN_SEPARATOR_STR, thread], |row| row.get::<_, Option<bool>>(0))
             .map(|current| current.map(|current| Copied { project: project.clone(), current })).transpose()
     }).collect()
 }
@@ -368,8 +399,8 @@ pub struct Exclusion {
 pub async fn choose(State(state): State<AppState>, Param(id): Param<String>, Json(choice): Json<Exclusion>) -> Result<StatusCode, Failure> {
     home(&state)?;
     let known = state.sessions.known().await.map_err(files::failure)?;
-    let project = known.into_iter().find(|project| project.id == id).ok_or((StatusCode::NOT_FOUND, UNKNOWN.to_owned()))?;
-    state.assistants.exclude(&project, choice.excluded).await.map_err(files::failure)?;
+    let project = known.iter().find(|project| project.id == id).cloned().ok_or((StatusCode::NOT_FOUND, UNKNOWN.to_owned()))?;
+    state.assistants.exclude(project, known, choice.excluded).await.map_err(files::failure)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

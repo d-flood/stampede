@@ -5,7 +5,7 @@ import { json } from '#lib/files.svelte.ts';
 /** All that a Temporary Thread offers to keep. */
 export type CopyTask =
 	| { kind: 'reminder'; message: string; trigger: Trigger }
-	| { kind: 'linked'; /** Where its Project is. */ path: string; task: { project: string; title: string; text: string; rig: string; model?: string; effort?: string } };
+	| { kind: 'linked'; /** Where its Project is. */ path: string; fingerprint: string; task: { project: string; title: string; text: string; rig: string; model?: string; effort?: string } };
 /** The Automation or Linked Chat that a task was kept as. */
 export type Kept = { reminder: string } | { linked: string };
 

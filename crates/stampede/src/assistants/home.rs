@@ -22,13 +22,24 @@ const TEXT_CHARS: usize = 24_000;
 const SEARCHING: Duration = Duration::from_secs(10);
 
 pub fn tool() -> Value {
+    let mut tool = reader();
+    tool["description"] = json!(crate::templates::tools::HOME_PROJECTS);
+    let properties = &mut tool["inputSchema"]["properties"];
+    properties["action"]["enum"].as_array_mut().unwrap().push(json!("draft"));
+    properties["title"] = json!({ "type": "string", "maxLength": drafts::TITLE_CHARS, "description": "For `draft`: what the work is." });
+    properties["text"] = json!({ "type": "string", "maxLength": drafts::TEXT_CHARS, "description": "For `draft`: the message for the Project's Agent, which sees nothing else from here." });
+    tool["annotations"]["readOnlyHint"] = json!(false);
+    tool
+}
+
+pub fn reader() -> Value {
     let text = |description: &str| json!({ "type": "string", "description": description });
     json!({
         "name": TOOL,
-        "description": crate::templates::tools::HOME_PROJECTS,
+        "description": crate::templates::tools::READ_PROJECTS,
         "inputSchema": {
             "type": "object", "properties": {
-                "action": { "type": "string", "enum": ["projects", "briefing", "find", "read", "search", "files", "file", "draft"] },
+                "action": { "type": "string", "enum": ["projects", "briefing", "find", "read", "search", "files", "file"] },
                 "project": text("A Project's id, from `projects` or `briefing`."),
                 "since": text("For `briefing` and `find`: a date such as 2026-03-09 or a time such as 2026-03-09T09:00."),
                 "until": text("Like `since`. A date includes that whole day."),
@@ -38,11 +49,9 @@ pub fn tool() -> Value {
                 "before": { "type": "integer", "minimum": 0, "description": "For `read`: continues to earlier messages." },
                 "path": text("For `files` and `file`: a path relative to the Project."),
                 "line": { "type": "integer", "minimum": 1, "description": "For `file`: the first line to read." },
-                "title": { "type": "string", "maxLength": drafts::TITLE_CHARS, "description": "For `draft`: what the work is." },
-                "text": { "type": "string", "maxLength": drafts::TEXT_CHARS, "description": "For `draft`: the message for the Project's Agent, which sees nothing else from here." },
             }, "required": ["action"], "additionalProperties": false,
         },
-        "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
+        "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false },
     })
 }
 
@@ -164,7 +173,7 @@ fn projects(state: &AppState, scope: &Scope) -> String {
 }
 
 async fn find(state: &AppState, scope: &Scope, query: &str, range: Range) -> Result<(String, Supplied), String> {
-    let found = state.sessions.find(scope.admitted(&state.automations.conversations), query, (range.from, range.until), PAGE).await.map_err(|error| error.to_string())?;
+    let found = state.sessions.find(scope.admitted(), query, (range.from, range.until), PAGE).await.map_err(|error| error.to_string())?;
     let mut supplied = Supplied::default();
     let mut text = format!("{EVIDENCE}\n\n");
     for found in &found {
@@ -268,6 +277,7 @@ fn excerpt(file: &PathBuf, first: usize) -> Result<String, String> {
 }
 
 async fn draft(state: &AppState, scope: &Scope, project: &str, title: String, text: String) -> Value {
+    if title.chars().chain(text.chars()).any(super::integrations::deceptive) { return tool_reply(drafts::HIDDEN, true); }
     let (title, text) = (title.split_whitespace().collect::<Vec<_>>().join(" "), text.trim().to_owned());
     if title.is_empty() || title.chars().count() > drafts::TITLE_CHARS || text.is_empty() || text.chars().count() > drafts::TEXT_CHARS {
         return tool_reply("Provide a short title, and the message the Project's Agent should get.", true);

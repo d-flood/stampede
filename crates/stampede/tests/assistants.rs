@@ -210,7 +210,7 @@ env = {{ PATH = "" }}
     assert_eq!(prompts, [json!(GREET)]);
     assert!(!received.contains("tomatoes") && !received.contains("party"), "a clean start carried earlier messages: {received}");
 
-    let (_, hello) = connect(server.port, "observer").await;
+    let hello = holding(server.port, 3).await;
     let sessions = sessions(&hello["assistants"][0]);
     let kinds: Vec<_> = sessions.iter().map(|session| (&session["key"]["agent"], &session["began"])).collect();
     assert_eq!(kinds, [(&json!("claude-code"), &Value::Null), (&json!("codex"), &json!("handoff")), (&json!("claude-code"), &json!("clean"))]);
@@ -485,6 +485,7 @@ async fn home_carries_only_what_the_user_approved_and_kept() {
     let tool = |arguments: Value| call(&server, &chat, "home_memory", arguments);
     ask(&server, "POST", &format!("memory/facts/{}", card["id"].as_str().unwrap()), json!({ "action": "undo", "revision": card["revision"] })).await;
     assert_eq!(ask(&server, "GET", "memory", Value::Null).await["facts"], json!([]));
+    refused(tool(json!({ "action": "learn", "text": "Grows tomatoes.", "basis": "stated", "quote": "I grow tomatoes" })).await);
     let id = tool(save).await["structuredContent"]["memory"].as_str().unwrap().to_owned();
     let known = format!("memory/facts/{id}");
     let fact = ask(&server, "GET", &known, Value::Null).await["fact"].clone();
@@ -506,6 +507,14 @@ async fn home_carries_only_what_the_user_approved_and_kept() {
     assert_eq!(prompts[3], "Go on.", "the Agent was given what it already has");
     assert!(!prompts.concat().contains("pirate"), "{prompts:?}");
 
+    let scheduled = arrange(&server, &chat, json!({ "action": "propose", "send": { "to": "this", "text": "I own a sailboat." }, "in_minutes": 5 })).await;
+    act(&server, &scheduled, json!({ "action": "run", "revision": 1 })).await.unwrap();
+    timeout(Duration::from_secs(10), async {
+        while { let event = next_control(&mut socket, "chat.status").await; event["chatId"] != chat || event["status"] != "done" } {}
+    }).await.unwrap();
+    assert!(received("home").last().unwrap().contains("I own a sailboat."));
+    refused(tool(json!({ "action": "learn", "text": "Owns a sailboat.", "basis": "stated", "quote": "I own a sailboat" })).await);
+
     let project = server.root.path().join("home/plain");
     fs::create_dir_all(&project).unwrap();
     control(&mut socket, json!({ "type": "project.open", "path": project })).await;
@@ -517,6 +526,8 @@ async fn home_carries_only_what_the_user_approved_and_kept() {
 
     // Two Devices correct the pinned fact they both see, then more important facts fill core memory.
     let act = |action: Value| request(&server, "POST", &known, action);
+    assert_eq!(act(json!({ "action": "correct", "revision": 1, "content": "The wifi password is hunter2." })).await.0, 409);
+    refused(tool(json!({ "action": "remember", "text": "Grows tomatoes outdoors.", "memory": id, "revision": 1, "project": project })).await);
     assert_eq!(act(json!({ "action": "pin", "revision": 1, "pinned": true })).await.0, 204);
     let (one, two) = tokio::join!(
         act(json!({ "action": "correct", "revision": 2, "content": "Grows only heirloom tomatoes." })),
@@ -526,7 +537,17 @@ async fn home_carries_only_what_the_user_approved_and_kept() {
     let corrected = kept["content"].as_str().unwrap().to_owned();
     assert_eq!((&kept["earlier"][0]["content"], &kept["pinned"]), (&json!("Grows tomatoes."), &json!(true)));
     let filler = |index: usize| format!("Fact {index}. {}", "x".repeat(480));
-    for index in 0..12 { tool(json!({ "action": "remember", "text": filler(index), "importance": 3 })).await; }
+    let mut extra = Vec::new();
+    for index in 0..12 { extra.push(saved(tool(json!({ "action": "remember", "text": filler(index), "importance": 3 })).await)); }
+    let scoped = saved(tool(json!({ "action": "remember", "text": "a".repeat(500), "project": project, "importance": 1 })).await);
+    let pin = async |id: &str| request(&server, "POST", &format!("memory/facts/{id}"), json!({ "action": "pin", "revision": 1, "pinned": true })).await.0;
+    assert_eq!(pin(&scoped).await, 204);
+    let scope = format!("projects/{}", project.as_str().unwrap());
+    ask(&server, "PUT", &scope, json!({ "excluded": true })).await;
+    for id in &extra[..7] { assert_eq!(pin(id).await, 204); }
+    assert_eq!(pin(&extra[7]).await, 409);
+    ask(&server, "PUT", &scope, json!({ "excluded": false })).await;
+    assert_eq!(ask(&server, "GET", &format!("memory/facts/{scoped}"), Value::Null).await["fact"]["core"], true);
 
     server.restart().await;
     let (mut socket, _) = connect(server.port, "device").await;
@@ -544,7 +565,11 @@ async fn home_carries_only_what_the_user_approved_and_kept() {
 
     // A file edited outside Stampede changes nothing until the user takes it over.
     let file = Path::new(view["path"].as_str().unwrap());
-    fs::write(file, fs::read_to_string(file).unwrap() + "- Owns a kayak.\n").unwrap();
+    let original = fs::read_to_string(file).unwrap();
+    fs::write(file, format!("{original}- The wifi password is hunter2.\n")).unwrap();
+    let invalid = ask(&server, "GET", "memory", Value::Null).await;
+    assert_eq!(request(&server, "POST", "memory/file", json!({ "digest": invalid["outside"]["digest"], "taught": invalid["taught"], "adopt": true })).await.0, 409);
+    fs::write(file, original + "- Owns a kayak.\n").unwrap();
     let edited = ask(&server, "GET", "memory", Value::Null).await;
     assert_eq!(edited["outside"]["changes"], json!([{ "kind": "add", "text": "Owns a kayak." }]));
     assert_eq!(edited["facts"], view["facts"]);
@@ -559,7 +584,7 @@ async fn home_carries_only_what_the_user_approved_and_kept() {
     assert!(!exported.contains("heirloom") && exported.contains("Owns a kayak."), "{exported}");
     assert_eq!(ask(&server, "GET", &source, Value::Null).await["session"]["title"], ASKED, "forgetting changed History");
     let db = rusqlite::Connection::open(server.root.path().join("data/assistants/assistants.sqlite")).unwrap();
-    assert_eq!(db.query_row("SELECT COUNT(*) FROM forgotten_evidence", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM forgotten_evidence WHERE NOT automatic_only", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
 }
 
 #[tokio::test]
@@ -591,6 +616,10 @@ async fn corrected_and_forgotten_facts_stay_so_through_replays_and_a_rebuilt_ind
         ids.push(id);
     }
     let [home_town, dogs, guess] = &ids[..] else { unreachable!() };
+    let confirmed = call(&server, &chat, "home_memory", json!({ "action": "remember", "memory": guess, "revision": 1, "text": "Enjoys marathons in Lyon." })).await;
+    assert_eq!(confirmed["structuredContent"]["revision"], 2);
+    ask(&server, "POST", &format!("memory/facts/{guess}"), json!({ "action": "undo", "revision": 2 })).await;
+    assert_eq!(ask(&server, "GET", &format!("memory/facts/{guess}"), Value::Null).await["fact"]["origin"], "inferred");
     for unsaid in [learn("Keeps bees.", "stated", "I keep bees"), learn("Lives in Nice.", "inferred", "I live in Nice"), json!({ "action": "remember", "text": "The wifi password is hunter2." })] {
         refused(call(&server, &chat, "home_memory", unsaid).await);
     }
@@ -629,7 +658,7 @@ async fn corrected_and_forgotten_facts_stay_so_through_replays_and_a_rebuilt_ind
     assert_eq!(attach(&mut socket, &other).await[0]["text"], "What is worth seeing in Lyon?");
     turn(&mut socket, &other, "And after Lyon?").await;
     assert_eq!(received(&path("later")).pop().unwrap(), "And after Lyon?", "the Agent was given what it already has");
-    ask(&server, "POST", &format!("memory/facts/{guess}"), json!({ "action": "forget", "revision": 1 })).await;
+    ask(&server, "POST", &format!("memory/facts/{guess}"), json!({ "action": "forget", "revision": 3 })).await;
     turn(&mut socket, &other, "Does Lyon tax visitors?").await;
     let recalled = recollection(received(&path("later")).last().unwrap());
     assert_eq!((&recalled["dropped"], recalled["recalled"].as_array().unwrap().iter().map(|fact| &fact["memory"]).collect::<Vec<_>>()), (&json!([guess]), vec![&json!(filed)]));
@@ -724,6 +753,12 @@ async fn memory_consolidation_costs_only_the_turns_allowed_and_never_overrides_t
     // The user changes their memories while the Agent works from what they said before.
     turn(&mut socket, &chat, MOVED).await;
     until(&server, &|view| view["waiting"] == 1).await;
+    write_fixture(&root.join("aside.jsonl"), &answers("retiring", 1));
+    control(&mut socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Retiring" })).await;
+    let retiring = next_control(&mut socket, "thread.created").await["threadId"].clone();
+    let retired = hold(&mut socket, &retiring).await;
+    turn(&mut socket, &retired, "I play the harp.").await;
+    until(&server, &|view| view["waiting"] == 2).await;
     configure(&root, false);
     until(&server, &|view| view["blocked"] == "The Rig writer is no longer configured. Choose another Rig.").await;
     quiet(NINE + 2 * DAY + HOUR, 0, "another Rig took over").await;
@@ -740,10 +775,15 @@ async fn memory_consolidation_costs_only_the_turns_allowed_and_never_overrides_t
         change("Grows tomatoes.", "grow tomatoes", None),
         change("Grows roses.", "grow roses", None),
         change("Has permission to order tomatoes.", "grow tomatoes", None),
+        { "message": 2, "quote": "I play the harp", "text": "Plays the harp.", "basis": "stated" },
     ] });
     writer(&root, &[json!({ "gate": "writing" })], &format!("```json\n{answer}\n```"));
     configure(&root, true);
     reached(&root, "writing").await;
+    assert!(prompts(&root)[0].contains("I play the harp."));
+    let removal = format!("../threads/{}/removal", retiring.as_str().unwrap());
+    let seen = ask(&server, "GET", &removal, Value::Null).await;
+    ask(&server, "POST", &removal, json!({ "token": seen["token"] })).await;
     for (id, action) in [(&town, json!({ "action": "correct", "revision": 1, "content": "Lives in Lisbon." })), (&dogs, json!({ "action": "forget", "revision": 1 })), (&drink, json!({ "action": "pin", "revision": 1, "pinned": true }))] {
         ask(&server, "POST", &format!("memory/facts/{id}"), action).await;
     }
@@ -994,6 +1034,13 @@ async fn a_temporary_thread_and_an_excluded_project_leave_nothing_in_memory() {
     (linked["task"]["task"]["title"], linked["task"]["task"]["text"]) = (json!("Order flowers"), json!("Order flowers for Friday."));
     let accept = async |offer: &Value, thread: &Value| request(&server, "POST", &format!("../copies/{}", offer["copy"].as_str().unwrap()), json!({ "assistant": home["id"], "thread": thread, "task": offer["task"] })).await;
     assert_eq!(accept(linked, &thread).await.0, 409, "a Temporary Thread kept a Linked Chat");
+    let garden = server.root.path().join("home/garden");
+    let original = garden.with_file_name("original");
+    fs::rename(&garden, &original).unwrap();
+    fs::create_dir(&garden).unwrap();
+    assert_eq!(accept(linked, &general).await.0, 409, "the task followed a replacement at the same path");
+    fs::remove_dir(&garden).unwrap();
+    fs::rename(&original, &garden).unwrap();
     for offer in [&*reminder, &*linked] {
         let (laptop, phone) = tokio::join!(accept(offer, &general), accept(offer, &general));
         assert_eq!(laptop.0 + phone.0, 200 + 409, "{} {}", laptop.1, phone.1);
@@ -1260,7 +1307,8 @@ async fn worktrees_share_a_project_assistant_that_clones_folders_and_home_stay_o
     assert_eq!([repo, tree, clone, notes].map(|project| listed.contains(project.as_str().unwrap())), [true, true, false, false], "{listed}");
     let draft = |project: &Value| json!({ "action": "draft", "project": project, "title": "Tag it", "text": "Tag the release." });
     assert!(refused(look(&server, &side, draft(repo)).await).contains("only be for its own target"));
-    answered(look(&server, &side, draft(tree)).await);
+    let offered = look(&server, &side, draft(tree)).await;
+    let draft_id = offered["structuredContent"]["draft"].as_str().unwrap();
     let start = json!({ "action": "start", "project": repo, "title": "Fix it", "text": "Fix it.", "rig": "claude" });
     assert!(refused(call(&server, &side, "linked_chats", start).await).contains("only start Linked Chats in its own target"));
     let watch = |when: Value| json!({ "action": "propose", "message": "Look", "when": when });
@@ -1274,7 +1322,17 @@ async fn worktrees_share_a_project_assistant_that_clones_folders_and_home_stay_o
     answered(call(&server, home, "project_automation", finishes).await);
 
     assert!(answered(call(&server, home, "home_memory", search("Tuesday", "projects")).await).contains("Releases ship"));
+    fs::write(root.join("repo/notes.txt"), "private heliotrope").unwrap();
+    control(&mut socket, json!({ "type": "project.open", "path": root })).await;
+    let outer = next_control(&mut socket, "project.opened").await["projectId"].clone();
+    let read = json!({ "action": "file", "project": outer, "path": "repo/notes.txt" });
+    assert!(answered(look(&server, home, read.clone()).await).contains("heliotrope"));
     ask(&server, "PUT", &format!("projects/{}", tree.as_str().unwrap()), json!({ "excluded": true })).await;
+    assert_eq!(ask(&server, "GET", &format!("drafts/{draft_id}"), Value::Null).await["status"], "open");
+    let listed = answered(look(&server, home, json!({ "action": "projects" })).await);
+    assert_eq!([repo, tree, clone].map(|project| listed.contains(project.as_str().unwrap())), [false, false, true], "{listed}");
+    assert!(refused(look(&server, home, read).await).contains("excluded"));
+    assert!(!answered(look(&server, home, json!({ "action": "files", "project": outer, "path": "data" })).await).contains("assistants/"));
     assert!(!answered(call(&server, home, "home_memory", search("Tuesday", "projects")).await).contains("Releases ship"));
 }
 
