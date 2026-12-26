@@ -266,6 +266,10 @@ _Avoid_: Session history, transcript
 An option, off until the user turns it on, for an Assistant to find memories that say something in other words, besides those that share words with a message. A small model on the Host does it, and turning it off removes the model without touching any memory.
 _Avoid_: semantic search, embeddings, vector database
 
+**Memory consolidation**:
+An option, off until the user turns it on for an Assistant with a Rig and a limit of turns, to learn in the background from what they wrote in its Threads since. Each pass is one turn without tools, starts only for new messages and leaves anything the user settled for them to decide.
+_Avoid_: training, heartbeat, dreaming
+
 **Forgotten memory**:
 A memory removed from an Assistant's knowledge and excluded from automatic recall and relearning from its known sources. Forgetting does not erase the original conversations from History.
 _Avoid_: deleted Session, erased history

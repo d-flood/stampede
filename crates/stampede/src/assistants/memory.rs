@@ -88,15 +88,19 @@ pub(super) fn refuse<T>(reason: impl Into<String>) -> rusqlite::Result<T> {
 }
 
 fn refusal(error: &io::Error) -> Option<String> {
-    match error.get_ref()?.downcast_ref()? {
-        rusqlite::Error::ToSqlConversionFailure(inner) => inner.downcast_ref::<Refused>().map(|refused| refused.0.clone()),
+    refused(error.get_ref()?.downcast_ref()?).map(str::to_owned)
+}
+
+pub(super) fn refused(error: &rusqlite::Error) -> Option<&str> {
+    match error {
+        rusqlite::Error::ToSqlConversionFailure(inner) => inner.downcast_ref::<Refused>().map(|refused| refused.0.as_str()),
         _ => None,
     }
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Category {
+pub(super) enum Category {
     Preference,
     Person,
     Project,
@@ -152,7 +156,9 @@ pub(super) struct Evidence {
     /// Names the user's message by its text, which stays the same however its Session is replayed or indexed. Empty if there was none.
     pub(super) message: String,
     pub(super) label: String,
-    thread: String,
+    pub(super) thread: String,
+    /// Which of the Thread's Sessions, or the one it is on without it.
+    pub(super) epoch: Option<i64>,
 }
 
 impl Evidence {
@@ -162,6 +168,7 @@ impl Evidence {
             message: state.chats.asked(&chat.id).map(|text| named(&text)).unwrap_or_default(),
             label: thread.title.clone(),
             thread: thread.id.clone(),
+            epoch: None,
         }
     }
 
@@ -205,7 +212,7 @@ pub(super) struct Fact {
     category: String,
     pub(super) importance: i64,
     pub(super) origin: Origin,
-    pinned: bool,
+    pub(super) pinned: bool,
     /// The Assistant doesn't get it, as the user excluded the Project it is about or one its Session had read when it was inferred.
     pub(super) withheld: bool,
     /// Whether it is among those every Thread gets.
@@ -223,8 +230,13 @@ impl Fact {
         self.content.chars().count().max(LEAST_CHARS)
     }
 
-    fn says(&self, content: &str) -> bool {
+    pub(super) fn says(&self, content: &str) -> bool {
         self.content.to_lowercase() == content.to_lowercase()
+    }
+
+    /// Whether a correction did away with exactly that text.
+    pub(super) fn said(&self, content: &str) -> bool {
+        self.earlier.iter().any(|earlier| earlier.content.to_lowercase() == content.to_lowercase())
     }
 }
 
@@ -280,7 +292,7 @@ pub(super) fn squash(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn checked(text: &str) -> Result<String, String> {
+pub(super) fn checked(text: &str) -> Result<String, String> {
     if text.chars().any(|ch| deceptive(ch) && !ch.is_whitespace()) { return Err("A memory can't contain hidden or direction-changing characters.".to_owned()); }
     let text = squash(text);
     match text.chars().count() {
@@ -296,18 +308,18 @@ fn check(text: &str) -> rusqlite::Result<String> {
     checked(text).or_else(refuse)
 }
 
-struct Note {
-    content: String,
-    category: Category,
-    importance: i64,
-    project: Option<Known>,
-    origin: Origin,
+pub(super) struct Note {
+    pub(super) content: String,
+    pub(super) category: Category,
+    pub(super) importance: i64,
+    pub(super) project: Option<Known>,
+    pub(super) origin: Origin,
 }
 
 fn witness(db: &Transaction, fact: &str, revision: i64, evidence: Option<&Evidence>) -> rusqlite::Result<()> {
-    let Some(Evidence { source, message, label, thread }) = evidence else { return Ok(()) };
+    let Some(Evidence { source, message, label, thread, epoch }) = evidence else { return Ok(()) };
     let source = scope::keep(db, source)?;
-    db.execute("INSERT OR IGNORE INTO fact_evidence(fact, revision, source, message, label, created, thread, epoch) SELECT ?, ?, ?, ?, ?, ?, id, epoch FROM threads WHERE id = ?", params![fact, revision, source, message, label, now(), thread]).map(|_| ())
+    db.execute("INSERT OR IGNORE INTO fact_evidence(fact, revision, source, message, label, created, thread, epoch) SELECT ?, ?, ?, ?, ?, ?, id, ifnull(?, epoch) FROM threads WHERE id = ?", params![fact, revision, source, message, label, now(), epoch, thread]).map(|_| ())
 }
 
 fn write(db: &Transaction, fact: &str, revision: i64, content: &str, category: &str, importance: i64, origin: Origin) -> rusqlite::Result<()> {
@@ -321,7 +333,7 @@ fn vouch(db: &Transaction, fact: &Fact, origin: Origin) -> rusqlite::Result<i64>
 }
 
 /// Refuses evidence the user has already dealt with by forgetting or correcting what it led to, however it comes up again.
-fn fresh(db: &Transaction, assistant: &str, evidence: &Evidence) -> rusqlite::Result<()> {
+pub(super) fn fresh(db: &Transaction, assistant: &str, evidence: &Evidence) -> rusqlite::Result<()> {
     if evidence.message.is_empty() { return Ok(()); }
     let spent = |rest: &str| db.query_row(&format!("SELECT EXISTS (SELECT 1 FROM {rest} AND e.message = ?2)"), [assistant, &evidence.message], |row| row.get::<_, bool>(0));
     if spent("forgotten_evidence e WHERE e.assistant = ?1")? { return refuse(FORGOTTEN); }
@@ -345,8 +357,8 @@ fn remember(db: &Transaction, assistant: &str, note: Note, evidence: Option<&Evi
 }
 
 /// Saves what the user said in passing or a guess from it, neither of which outranks what they asked for.
-fn learn(db: &Transaction, assistant: &str, note: Note, replaced: Option<(String, i64)>, evidence: &Evidence) -> rusqlite::Result<(String, Option<i64>)> {
-    if (replaced.is_none() || note.origin == Origin::Inferred) && facts(db, assistant)?.iter().any(|fact| fact.earlier.iter().any(|earlier| earlier.content.to_lowercase() == note.content.to_lowercase())) {
+pub(super) fn learn(db: &Transaction, assistant: &str, note: Note, replaced: Option<(String, i64)>, evidence: &Evidence) -> rusqlite::Result<(String, Option<i64>)> {
+    if (replaced.is_none() || note.origin == Origin::Inferred) && facts(db, assistant)?.iter().any(|fact| fact.said(&note.content)) {
         return refuse(SUPERSEDED);
     }
     let Some((id, revision)) = replaced else { return remember(db, assistant, note, Some(evidence)) };
@@ -374,7 +386,7 @@ fn fits(db: &Transaction, assistant: &str) -> rusqlite::Result<()> {
 }
 
 /// Puts new text in place of what a fact says, which stays on record as superseded.
-fn correct(db: &Transaction, assistant: &str, id: &str, revision: i64, content: &str, origin: Origin, evidence: Option<&Evidence>) -> rusqlite::Result<i64> {
+pub(super) fn correct(db: &Transaction, assistant: &str, id: &str, revision: i64, content: &str, origin: Origin, evidence: Option<&Evidence>) -> rusqlite::Result<i64> {
     let fact = seen(db, assistant, id, revision)?;
     if fact.content == content { return if origin > fact.origin { vouch(db, &fact, origin) } else { Ok(revision) }; }
     if facts(db, assistant)?.iter().any(|other| other.id != id && other.says(content)) { return refuse(TWIN); }
@@ -382,6 +394,7 @@ fn correct(db: &Transaction, assistant: &str, id: &str, revision: i64, content: 
     db.execute("UPDATE fact_contents SET superseded = ? WHERE fact = ? AND superseded IS NULL", params![now(), id])?;
     write(db, id, next, content, &fact.category, fact.importance, origin)?;
     witness(db, id, next, evidence)?;
+    db.execute("DELETE FROM suggestions WHERE fact = ?", [id])?;
     fits(db, assistant)?;
     Ok(next)
 }
@@ -401,7 +414,8 @@ fn confirm(db: &Transaction, assistant: &str, id: &str, revision: i64) -> rusqli
 
 /// Keeps the evidence of a fact, from `revision` on, out of anything learned later.
 fn suppress(db: &Transaction, assistant: &str, id: &str, revision: i64) -> rusqlite::Result<()> {
-    db.execute("INSERT OR IGNORE INTO forgotten_evidence(assistant, source, message, created) SELECT ?, source, message, ? FROM fact_evidence WHERE fact = ? AND revision >= ?", params![assistant, now(), id, revision]).map(|_| ())
+    db.execute("INSERT OR IGNORE INTO forgotten_evidence(assistant, source, message, created) SELECT ?, source, message, ? FROM fact_evidence WHERE fact = ? AND revision >= ?", params![assistant, now(), id, revision])?;
+    db.execute("DELETE FROM suggestions WHERE assistant = ?1 AND message IN (SELECT message FROM forgotten_evidence WHERE assistant = ?1)", [assistant]).map(|_| ())
 }
 
 /// Takes back the save or correction that made `revision`, as if it was never asked for. If nobody asked, it isn't learned again.
@@ -423,6 +437,7 @@ fn undo(db: &Transaction, assistant: &str, id: &str, revision: i64) -> rusqlite:
 
 /// Drops all a fact said, leaving a record of what became of it.
 fn erase(db: &Transaction, id: &str, status: &str) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM suggestions WHERE fact = ?", [id])?;
     db.execute("DELETE FROM fact_evidence WHERE fact = ?", [id])?;
     db.execute("DELETE FROM fact_contents WHERE fact = ?", [id])?;
     db.execute("UPDATE facts SET status = ?, revision = revision + 1, pinned = 0, project = NULL, path = NULL WHERE id = ?", params![status, id]).map(|_| ())
@@ -588,7 +603,7 @@ enum Ask {
 
 #[derive(Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Basis {
+pub(super) enum Basis {
     Stated,
     Inferred,
 }

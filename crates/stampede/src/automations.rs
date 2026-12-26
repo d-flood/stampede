@@ -20,7 +20,7 @@ use crate::{
     AppState,
     assistants::{Assistants, TEMPORARY, calls::{Answer, Barred, Call, Line, Role, Wanted as Asked, cut}, integrations::deceptive, scope::Scope, host_programs::{Program, Wanted as Command}, new_id, now, private_dir},
     attention::{Attention, Feed, Source, Tab, Why},
-    chats::{self, Chat, Item, errand::{Ended, Errand}, sessions::Known, tool_reply},
+    chats::{self, Chat, Item, errand::{Closing, Ended, Errand}, sessions::Known, tool_reply},
     epics::Epics,
     files::Failure,
     holder::Owner,
@@ -441,6 +441,16 @@ impl Automations {
         self.clock.now()
     }
 
+    /// Waits until its schedules see `deadline`, or forever without one.
+    pub async fn until(&self, deadline: Option<i64>) {
+        self.clock.until(deadline).await
+    }
+
+    /// Whether the user paused every new start on this Host.
+    pub fn paused(&self) -> bool {
+        self.listed.borrow().paused
+    }
+
     pub fn subscribe(&self) -> watch::Receiver<Arc<Listed>> {
         self.listed.subscribe()
     }
@@ -753,7 +763,7 @@ impl Automations {
         if let Some(reason) = self.outstanding(occurrence).await? { return blocked(reason); }
         let host = &self.conversations;
         let Some(revision) = host.assistants.list().iter().find(|other| other.id == assistant).map(|assistant| assistant.scope_revision) else { return Ok(Settled::failed(GONE)) };
-        let errand = Errand { revision, project: analysis.only().map(str::to_owned) };
+        let errand = Errand { revision, project: analysis.only().map(str::to_owned), alone: false };
         let scope = match Scope::errand(host, assistant, &errand).await {
             Ok(scope) => scope,
             Err(reason) => return Ok(Settled::failed(reason)),
@@ -1530,18 +1540,6 @@ enum Go {
     Send(Option<Seen>),
     /// A call its logic asked for.
     Use(usize),
-}
-
-/// Closes a Chat an Automation started, however its use ends.
-struct Closing {
-    chats: Arc<chats::Chats>,
-    id: String,
-}
-
-impl Drop for Closing {
-    fn drop(&mut self) {
-        self.chats.end(&self.id);
-    }
 }
 
 /// Work to bind to what would do it now.

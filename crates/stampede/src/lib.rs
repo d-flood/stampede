@@ -248,6 +248,8 @@ fn router(state: AppState, addresses: Arc<addresses::Addresses>) -> Router {
         .route("/api/home/memory/export", get(assistants::memory::export))
         .route("/api/home/memory/file", post(assistants::memory::reconcile))
         .route("/api/home/memory/meaning", put(assistants::meaning::choose))
+        .route("/api/home/memory/consolidation", get(assistants::consolidation::inspect).post(assistants::consolidation::choose))
+        .route("/api/home/memory/suggestions/{id}", post(assistants::consolidation::decide))
         .route("/api/home/memory/facts/{id}", get(assistants::memory::find).post(assistants::memory::act))
         .route("/api/home/identity/{role}", put(assistants::identity::save))
         .route("/api/home/identity/proposals/{id}", get(assistants::identity::inspect).post(assistants::identity::decide))
@@ -402,6 +404,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let assistants = assistants::Assistants::load(&args.data_dir, config.clone(), Arc::clone(&chats), Arc::clone(&sessions), Arc::clone(&terminals)).await?;
     let automations = automations::Automations::load(&args.data_dir, automations::Clock::new(test_root.as_deref()), Arc::clone(&attention), Arc::clone(&push),
         automations::delivery::Conversations { chats: Arc::clone(&chats), assistants: Arc::clone(&assistants), sessions: Arc::clone(&sessions) }, Arc::clone(&epics))?;
+    assistants::consolidation::follow(Arc::clone(&automations)).await?;
     let runs = Runs::new(
         &args.data_dir,
         Arc::clone(&epics),

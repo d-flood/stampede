@@ -940,7 +940,10 @@ impl Device {
                     send(&outgoing, json!({ "type": "sessions.preview", "previewId": preview_id, "key": key, "items": items, "focus": focus }));
                 });
             }
-            Control::SendChat { chat_id, text, queue, images } => self.chats.send(&chat_id, &text, queue, &images),
+            Control::SendChat { chat_id, text, queue, images } => {
+                self.app.assistants.note(&chat_id, &text, self.app.automations.now());
+                self.chats.send(&chat_id, &text, queue, &images);
+            }
             Control::RenderError { chat_id, message, render } => self.chats.render_error(&chat_id, render, &message, &self.projects.list(), &self.artifact_server),
             Control::InterruptChat { chat_id } => self.chats.interrupt(&chat_id),
             Control::AskSideQuestion { chat_id, question } => self.chats.ask_side_question(&chat_id, &question),
