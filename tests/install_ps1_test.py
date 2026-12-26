@@ -50,7 +50,7 @@ class Installer(unittest.TestCase):
             archive = downloads / ARCHIVE
             with tarfile.open(archive, "w:gz") as tar:
                 tar.add(fake, arcname=fake.name)
-                for name in ("conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt"):
+                for name in ("conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt", "Monty-LICENSE.txt"):
                     file = root / name
                     file.write_text(name)
                     tar.add(file, arcname=name)
@@ -113,7 +113,7 @@ class Installer(unittest.TestCase):
                         program = local / "stampede/program/1.2.3"
                         self.assertEqual((program / "stampede.exe").read_bytes(), fake.read_bytes())
                         self.assertEqual({p.name for p in program.iterdir()},
-                                         {"stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt"})
+                                         {"stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt", "Monty-LICENSE.txt"})
                         self.assertEqual(calls.read_text().splitlines(), ["install"])
                         self.assertIn("Local: http://127.0.0.1:4580", result.stdout)
                         self.assertIn("Tailnet: https://stampede.example:8443", result.stdout)

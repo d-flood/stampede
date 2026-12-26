@@ -59,6 +59,9 @@
         }
 
         $files = @('stampede.exe', 'conpty.dll', 'OpenConsole.exe', 'ConPTY-LICENSE.txt')
+        if (-not $env:STAMPEDE_RELEASE_VERSION -or [version]($version -split '[-+]')[0] -ge [version]'0.18.0') {
+            $files += 'Monty-LICENSE.txt'
+        }
         $entries = @(& tar.exe -tzf $archive)
         if ($LASTEXITCODE -ne 0 -or (Compare-Object $files $entries -CaseSensitive)) {
             throw 'The Stampede Release has unexpected archive contents.'

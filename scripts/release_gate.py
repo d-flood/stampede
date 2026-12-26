@@ -446,7 +446,7 @@ def install_work(releases, version, scratch):
             raise Failure("refusing to replace an installed Stampede Work app")
         command = windows_shell(WINDOWS_WORKSTATION + f"\n$ErrorActionPreference = 'Stop'; Invoke-RestMethod '{releases.url}/latest/download/install-work.ps1' | Invoke-Expression")
         program = destination / "stampede.exe"
-        required = [destination / name for name in ("stampede-work.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt")]
+        required = [destination / name for name in ("stampede-work.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt", "Monty-LICENSE.txt")]
         signature = release / "stampede-work-x86_64-windows.exe.minisig"
     else:
         home = scratch / "work-home"

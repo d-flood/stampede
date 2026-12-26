@@ -329,7 +329,7 @@ pub(crate) async fn stop_for_restore(unit: &str) {
 pub(crate) async fn start_restored(unit: &str) -> Result<(), String> { start(ServiceArgs { unit_name: unit.into() }).map_err(|error| error.to_string()) }
 
 pub(crate) type UpdateFiles = std::collections::HashMap<String, Vec<u8>>;
-pub(super) const FILES: [&str; 4] = ["stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt"];
+pub(super) const FILES: [&str; 5] = ["stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt", "Monty-LICENSE.txt"];
 
 pub(crate) fn update_files(name: &str, archive: &[u8], signature: &[u8], sha256: &str) -> Result<UpdateFiles, String> {
     use std::io::Read;

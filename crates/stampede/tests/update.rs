@@ -98,6 +98,7 @@ async fn release_with_digest(terminal: u16, program: &[u8], signed: Option<&[u8]
             append(file, &fs::read(Path::new(env!("CARGO_BIN_EXE_stampede")).with_file_name(file)).unwrap());
         }
         append("ConPTY-LICENSE.txt", b"test licence");
+        append("Monty-LICENSE.txt", b"test licence");
     }
     let archive = builder.into_inner().unwrap().finish().unwrap();
     let manifest = described(terminal, if matching_digest { &archive } else { b"some other archive" });
@@ -502,7 +503,7 @@ async fn a_signed_newer_release_runs_beside_the_previous_and_keeps_terminals() {
     {
         let old = host.program.parent().unwrap();
         let new = old.with_file_name("0.3.1");
-        for file in ["stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt"] {
+        for file in ["stampede.exe", "conpty.dll", "OpenConsole.exe", "ConPTY-LICENSE.txt", "Monty-LICENSE.txt"] {
             assert!(new.join(file).is_file(), "missing {file}");
         }
         assert!(old.join("stampede.exe").is_file());
