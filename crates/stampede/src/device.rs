@@ -824,6 +824,9 @@ impl Device {
                 });
             }
             Control::CancelHandoff { chat_id } => self.chats.cancel_handoff(&chat_id),
+            Control::MoveChat { chat_id, .. } | Control::MoveChatToProject { chat_id, .. } if self.app.assistants.awaited(&chat_id) => {
+                send(&self.outgoing, json!({ "type": "chat.move.error", "chatId": chat_id, "error": "An Assistant’s message waits for this Chat. Let it go out or discard it before moving the Chat." }));
+            }
             Control::MoveChat { chat_id, branch, move_changes } => {
                 let runs = Arc::clone(&self.runs);
                 let outgoing = self.outgoing.clone();
@@ -942,10 +945,14 @@ impl Device {
             }
             Control::SendChat { chat_id, text, queue, images } => {
                 self.app.assistants.note(&chat_id, &text, self.app.automations.now());
+                let _directing = if text.trim().is_empty() && images.is_empty() { None } else { self.app.assistants.instruct(&chat_id).await };
                 self.chats.send(&chat_id, &text, queue, &images);
             }
             Control::RenderError { chat_id, message, render } => self.chats.render_error(&chat_id, render, &message, &self.projects.list(), &self.artifact_server),
-            Control::InterruptChat { chat_id } => self.chats.interrupt(&chat_id),
+            Control::InterruptChat { chat_id } => {
+                let _directing = self.app.assistants.halt(&chat_id).await;
+                self.chats.interrupt(&chat_id);
+            }
             Control::AskSideQuestion { chat_id, question } => self.chats.ask_side_question(&chat_id, &question),
             Control::CancelSideQuestion { chat_id } => self.chats.cancel_side_question(&chat_id),
             Control::DismissSideQuestions { chat_id } => self.chats.dismiss_side_questions(&chat_id),
@@ -955,8 +962,14 @@ impl Device {
                 }
             }
             Control::ShellChat { chat_id, command } => self.chats.shell(&chat_id, &command),
-            Control::AnswerChat { chat_id, request_id, answer } => self.chats.answer(&chat_id, &request_id, answer),
-            Control::RunChat { chat_id, builtin } => self.chats.run(&chat_id, builtin),
+            Control::AnswerChat { chat_id, request_id, answer } => {
+                let _directing = if answer.instructs() { self.app.assistants.instruct(&chat_id).await } else { None };
+                self.chats.answer(&chat_id, &request_id, answer);
+            }
+            Control::RunChat { chat_id, builtin } => {
+                let _directing = if matches!(builtin, chats::Builtin::Rewind(_)) { self.app.assistants.instruct(&chat_id).await } else { None };
+                self.chats.run(&chat_id, builtin);
+            }
             Control::CloseChat { chat_id } => match self.chats.session_chat(&chat_id).map(|chat| chat.owner) {
                 Some(Owner::Assistant(id)) => {
                     let assistants = Arc::clone(&self.app.assistants);

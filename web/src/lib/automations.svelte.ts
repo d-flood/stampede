@@ -47,7 +47,7 @@ export type Step = { kind: 'notify'; message: string } | Call | Logic | HostProg
 /** `blocked` did nothing, as what the user approved no longer held. */
 export type Outcome = 'running' | 'succeeded' | 'failed' | 'uncertain' | 'missed' | 'blocked' | 'redirected';
 /** A conversation a report goes to. */
-export type Place = { kind: 'chat' | 'thread'; id: string };
+export type Place = { kind: 'chat' | 'thread' | 'linked'; id: string };
 export type Target = Place & { title: string; session?: SessionKey };
 /** `quiet` keeps what a call answered in its history alone. */
 export type Delivery = { kind: 'devices' } | { kind: 'quiet' } | { kind: 'report'; to: Target; push: boolean };
@@ -193,6 +193,7 @@ export async function reports(chatId: string): Promise<Report[]> {
 export const keeperOf = (threadId: string) => nameOf(assistantOfThread(threadId)?.id);
 
 export function placeName({ kind, id, title }: Target): string {
+	if (kind === 'linked') return `the Linked Chat “${title}”`;
 	return kind === 'thread' ? `${keeperOf(id)}’s Thread “${title}”` : `the Chat “${title}”`;
 }
 

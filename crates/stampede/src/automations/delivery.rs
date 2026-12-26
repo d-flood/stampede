@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{Automation, Belongs, Error, Occurrence, Outcome, Project, Step, broken, find, history, label, refuse, stored, text};
 use crate::{
     AppState,
-    assistants::{Assistants, Thread},
+    assistants::{Assistants, Thread, linked::Linked},
     chats::{Chat, Chats, sessions::{Known, SessionKey, Sessions}},
     files::Failure,
     holder::Owner,
@@ -17,6 +17,7 @@ use crate::{
 
 const REPORTS: i64 = 100;
 const CLOSED: &str = "That Chat is closed.";
+const REPORTLESS: &str = "A Linked Chat takes instructions, not reports.";
 const ASLEEP: &str = "Its Agent isn’t running, and you didn’t let this Automation start it.";
 
 pub const TABLES: &str = "
@@ -56,6 +57,8 @@ pub enum Delivery {
 pub enum Kind {
     Chat,
     Thread,
+    /// One of an Assistant's Linked Chats, wherever its Chat went.
+    Linked,
 }
 
 /// A conversation a Device names.
@@ -149,9 +152,15 @@ pub struct Conversations {
 enum Found {
     Chat(Box<Chat>),
     Thread(Thread),
+    Linked(Box<Linked>),
 }
 
 impl Conversations {
+    /// Which of these ids names a conversation of the kind that `here` is, or one of its Assistant's Linked Chats.
+    pub fn place(&self, here: &Target, id: String) -> Place {
+        Place::new(if here.kind() == Kind::Thread && self.assistants.linked(&id).is_some() { Kind::Linked } else { here.kind() }, id)
+    }
+
     pub async fn known(&self) -> Result<Vec<Known>, String> {
         self.sessions.known().await.map_err(|error| error.to_string())
     }
@@ -178,12 +187,18 @@ impl Conversations {
                 }
                 Ok(Found::Thread(thread))
             }
+            Kind::Linked => {
+                let (assistant, linked) = self.assistants.linked(id).ok_or("That Linked Chat is no longer recorded.")?;
+                if !matches!(belongs, Belongs::Assistant(id) if *id == assistant.id) { return Err("That Linked Chat belongs to another Assistant.".to_owned()); }
+                Ok(Found::Linked(Box::new(linked)))
+            }
         }
     }
 
     pub async fn verify(&self, belongs: &Belongs, wanted: Wanted) -> Result<Delivery, String> {
         if wanted.quiet { return Ok(Delivery::Quiet); }
         let Some(place) = wanted.to else { return Ok(Delivery::Devices) };
+        if place.kind == Kind::Linked { return Err(REPORTLESS.to_owned()); }
         Ok(Delivery::Report { to: self.target(belongs, &place, None).await?, push: wanted.push })
     }
 
@@ -191,6 +206,7 @@ impl Conversations {
         Ok(match self.find(belongs, place, session).await? {
             Found::Chat(chat) => Target::chat(&chat),
             Found::Thread(thread) => Target::thread(&thread),
+            Found::Linked(linked) => Target { place: place.clone(), title: linked.title, session: None, aimed: false },
         })
     }
 
@@ -207,6 +223,14 @@ impl Conversations {
         self.target(belongs, &to.place, to.session.as_ref()).await.map(|_| ())
     }
 
+    /// Checks that a message to a Linked Chat may go out now, before it counts as sent.
+    pub async fn directs(&self, belongs: &Belongs, to: &Target, reopen: bool) -> Result<(), String> {
+        match self.find(belongs, &to.place, None).await? {
+            Found::Linked(linked) => self.assistants.reachable(&linked, reopen).await,
+            _ => Ok(()),
+        }
+    }
+
     /// The Chat that would answer a message to a conversation, opened again only if the user allowed that. Its Agent isn't started yet.
     pub async fn addressed(&self, belongs: &Belongs, to: &Target, reopen: bool) -> Result<String, String> {
         let chat = match self.find(belongs, &to.place, to.session.as_ref()).await? {
@@ -219,6 +243,7 @@ impl Conversations {
                     None => return Err(ASLEEP.to_owned()),
                 }
             }
+            Found::Linked(_) => return Err(REPORTLESS.to_owned()),
         };
         if chat.closing { return Err(CLOSED.to_owned()); }
         if chat.dormant && !reopen { return Err(ASLEEP.to_owned()); }
@@ -232,6 +257,7 @@ impl Conversations {
         let (chat, last) = match self.find(belongs, &target.place, target.session.as_ref()).await? {
             Found::Chat(chat) => (Some(*chat), None),
             Found::Thread(thread) => (thread.chat_id.and_then(|id| self.chats.session_chat(&id)), thread.sessions.last().map(|link| link.key.clone())),
+            Found::Linked(_) => return Err(REPORTLESS.to_owned()),
         };
         let session = chat.as_ref().and_then(Chat::session_key).or(last);
         let shown = chat.and_then(|chat| self.chats.length(&chat.id)).filter(|shown| *shown > 0);

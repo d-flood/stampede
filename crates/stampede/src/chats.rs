@@ -723,6 +723,13 @@ pub enum Answer {
     Deny { instead: Option<String> },
 }
 
+impl Answer {
+    /// Whether it tells the Agent what to do beyond what it asked.
+    pub fn instructs(&self) -> bool {
+        matches!(self, Answer::Redirect { instead, .. } | Answer::Deny { instead: Some(instead) } if !instead.trim().is_empty())
+    }
+}
+
 #[derive(Deserialize)]
 struct Decision {
     #[serde(default)]
@@ -1403,12 +1410,14 @@ pub enum Lifecycle {
     Called(Box<Chat>),
     /// A message waits because the checkout its Thread works in is gone or was replaced.
     Adrift(String),
+    /// Main's checkout changed, or couldn't be verified.
+    Moved(String),
 }
 
 impl Lifecycle {
     pub fn chat(&self) -> &str {
         match self {
-            Lifecycle::Status(chat, _) | Lifecycle::Session(chat, _) | Lifecycle::Notice(chat, _) | Lifecycle::Missing(chat, _) | Lifecycle::Adrift(chat) => chat,
+            Lifecycle::Status(chat, _) | Lifecycle::Session(chat, _) | Lifecycle::Notice(chat, _) | Lifecycle::Missing(chat, _) | Lifecycle::Adrift(chat) | Lifecycle::Moved(chat) => chat,
             Lifecycle::Ended(chat) | Lifecycle::Called(chat) => &chat.id,
         }
     }
@@ -2939,6 +2948,7 @@ impl Chats {
         let record = Arc::new(chat.clone());
         self.save(entry, chat);
         let _ = self.changed.send(Change::Relocated { from, chat: record.clone() });
+        let _ = self.lifecycle.send(Lifecycle::Moved(record.id.clone()));
         if recheck && !transcript.websites.is_empty() {
             for id in transcript.websites.keys().cloned().collect::<Vec<_>>() {
                 self.resolve(&mut transcript, &record.id, &id);
@@ -3598,6 +3608,48 @@ impl Chats {
         self.send_message(id, text, false, &[], false);
     }
 
+    /// Whether a running Agent has nothing under way or waiting that a further message would have to follow.
+    pub fn takes_turn(&self, id: &str) -> bool {
+        self.get(id).is_some_and(|entry| Self::free(&entry, &entry.transcript.lock().unwrap()))
+    }
+
+    fn free(entry: &Entry, transcript: &Transcript) -> bool {
+        let chat = entry.chat.lock().unwrap();
+        !chat.dormant && !chat.closing && chat.location_error.is_none() && chat.status == Status::Done && !transcript.starting && transcript.reported == Status::Done
+            && transcript.requests.is_empty() && chat.queued.is_empty() && chat.unread.is_empty()
+    }
+
+    /// Sends `text` only if that starts a turn at once where `seen` found the Chat, leaving the user's draft alone.
+    pub fn send_turn(&self, seen: &Chat, text: &str) -> bool {
+        let Some(entry) = self.get(&seen.id) else { return false };
+        let mut transcript = entry.transcript.lock().unwrap();
+        if !Self::free(&entry, &transcript) { return false; }
+        {
+            let chat = entry.chat.lock().unwrap();
+            if chat.owner != seen.owner || chat.cwd != seen.cwd || self.adrift(&chat) { return false; }
+        }
+        self.send_prompt(&entry, &mut transcript, text, &[], false);
+        true
+    }
+
+    /// Starts a Dormant Chat's Agent without a message, and waits until it runs or can't.
+    pub async fn rouse(self: &Arc<Self>, id: &str) -> io::Result<()> {
+        let entry = self.get(id).ok_or_else(|| io::Error::other("The Chat is no longer open."))?;
+        self.wake_to_fork(&entry, None).await.map(|_| ())
+    }
+
+    /// Why a Chat's latest turn ended before its Agent was done, if it did.
+    pub fn cut_short(&self, id: &str) -> Option<String> {
+        let entry = self.get(id)?;
+        let transcript = entry.transcript.lock().unwrap();
+        transcript.items.iter().rev().take_while(|item| !matches!(item, Item::User { .. })).find_map(|item| match item {
+            Item::Notice { notice: Notice::Interrupted, .. } => Some("It was stopped before it finished.".to_owned()),
+            Item::Notice { notice: Notice::Limit, .. } => Some("It reached a usage limit.".to_owned()),
+            Item::Notice { notice: Notice::Error, text } => Some(text.clone()),
+            _ => None,
+        })
+    }
+
     fn send_message(self: &Arc<Self>, id: &str, text: &str, queue: bool, images: &[Image], relay_errors: bool) {
         if !Image::all_valid(images) || (text.trim().is_empty() && images.is_empty()) { return; }
         let Some(entry) = self.get(id) else { return };
@@ -3636,7 +3688,8 @@ impl Chats {
 
     fn send_prompt(&self, entry: &Arc<Entry>, transcript: &mut Transcript, text: &str, images: &[Image], relay_errors: bool) {
         let mut chat = entry.chat.lock().unwrap();
-        chat.unread.push(Unread { text: text.to_owned(), images: images.len(), delivered: false });
+        let shown = templates::sent(text).unwrap_or(text);
+        chat.unread.push(Unread { text: shown.to_owned(), images: images.len(), delivered: false });
         let _ = self.changed.send(Change::Unread(chat.id.clone(), chat.unread.clone()));
         chat.create_epic = text.strip_prefix("/create-epic")
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace)).then_some(transcript.items.len());

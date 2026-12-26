@@ -1171,7 +1171,9 @@ pub async fn restore(State(state): State<AppState>, Param((id, snapshot)): Param
         let (chat, index) = (target.chat.clone(), target.index);
         let (reply, result) = oneshot::channel();
         let files = RewindFiles { project: id, job: Some(job), reply: Some(reply) };
+        let directing = state.assistants.instruct(&chat).await;
         state.chats.run(&chat, Builtin::Rewind(Rewind { index, files: Some(Box::new(files)) }));
+        drop(directing);
         result.await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Rewind interrupted.".to_owned()))??;
     } else {
         job.run().await?;

@@ -1,0 +1,1 @@
+The Linked Chats the user wanted summarized have all settled. Settled means only that nothing is under way: a turn that ended is not a finished task. Read each one that ran with `linked_chats` `inspect`, then answer the user's request once, saying which work is done, failed or incomplete. Send no follow-ups unless the user asks.

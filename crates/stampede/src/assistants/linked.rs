@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
-use super::{Assistant, Assistants, TEMPORARY, briefing, drafts::{TEXT_CHARS, TITLE_CHARS}, home::{self, CHANGED}, is_id, new_id, now, scope::{self, Scope, Source}, session, target};
+use super::{Assistant, Assistants, TEMPORARY, briefing, directions::{self, Directed, Direction, Progress}, drafts::{TEXT_CHARS, TITLE_CHARS}, home::{self, CHANGED}, is_id, new_id, now, scope::{self, Scope, Source}, session, target};
 use crate::{AppState, chats::{Chat, Item, Lifecycle, Status, pick, sessions::{Known, Proof, SessionKey}, structured, tool_reply}, config::Rig, files::{self, Failure}, holder::Owner, rigs};
 
 pub const TOOL: &str = "linked_chats";
@@ -17,6 +17,8 @@ pub const CLAUDE_TOOL: &str = "mcp__stampede_chat__linked_chats";
 pub const LIMIT: usize = 2;
 const LISTED: usize = 40;
 const MESSAGE_CHARS: usize = 12_000;
+/// How many Linked Chats one summary may cover.
+const GROUP: usize = 12;
 const UNKNOWN: &str = "This Assistant has no Linked Chat with that id that you may look at.";
 const UNCERTAIN: &str = "Stampede restarted while sending its opening message and won't send it twice. Check whether it arrived.";
 
@@ -65,14 +67,6 @@ impl State {
     }
 }
 
-/// Who may send a Linked Chat its next instruction.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Direction {
-    Assistant,
-    User,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Linked {
@@ -94,6 +88,12 @@ pub struct Linked {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
     pub direction: Direction,
+    /// The messages that wait to reach it or may have, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub directions: Vec<Directed>,
+    /// Why its work was incomplete when its Chat last closed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<String>,
     /// The Chat that last held it. Its Sessions find it once that closes or moves.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
@@ -103,6 +103,12 @@ pub struct Linked {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     pub created: i64,
+    /// Counts how often direction changed hands, so whatever was accepted before that can be told apart.
+    #[serde(skip)]
+    pub authority: i64,
+    /// Why the latest message for it never got through.
+    #[serde(skip)]
+    refused: Option<String>,
     #[serde(skip)]
     owner: String,
     #[serde(skip)]
@@ -114,7 +120,7 @@ impl Linked {
         self.sessions.last().cloned().map(Source::Session).or_else(|| self.chat_id.clone().map(Source::Chat))
     }
 
-    fn holds(&self, chat: &Chat) -> bool {
+    pub(super) fn holds(&self, chat: &Chat) -> bool {
         self.chat_id.as_ref() == Some(&chat.id) || chat.session_key().is_some_and(|key| self.sessions.contains(&key))
     }
 
@@ -126,14 +132,15 @@ impl Linked {
 
 pub(super) fn of(db: &Connection, thread: &str) -> rusqlite::Result<Vec<Linked>> {
     let mut sessions = db.prepare_cached("SELECT agent, store, session_id FROM linked_sessions WHERE linked = ? ORDER BY position")?;
-    let mut linked = db.prepare_cached("SELECT id, title, project, path, checkout, rig, model, effort, state, problem, chat, created, proof, direction FROM linked_chats WHERE thread = ? ORDER BY rowid")?;
+    let mut linked = db.prepare_cached("SELECT id, title, project, path, checkout, rig, model, effort, state, problem, chat, created, proof, direction, authority, unfinished FROM linked_chats WHERE thread = ? ORDER BY rowid")?;
     linked.query_map([thread], |row| {
         let id: String = row.get(0)?;
         let state: String = row.get(8)?;
         let (owner, proof) = (row.get::<_, String>(2)?, target::stored(row, 12)?);
         let sessions = sessions.query_map([&id], session)?.filter_map(Result::transpose).collect::<rusqlite::Result<_>>()?;
+        let (directions, refused) = directions::of(db, &id)?;
         let mut linked = Linked {
-            id, title: row.get(1)?, project: proof.as_ref().map_or_else(|| owner.clone(), Proof::id), path: row.get(3)?, checkout: row.get(4)?,
+            id, directions, refused, authority: row.get(14)?, unfinished: row.get(15)?, title: row.get(1)?, project: proof.as_ref().map_or_else(|| owner.clone(), Proof::id), path: row.get(3)?, checkout: row.get(4)?,
             rig: row.get(5)?, model: row.get(6)?, effort: row.get(7)?, state: State::ALL.into_iter().find(|known| known.name() == state).unwrap_or(State::Failed),
             problem: row.get(9)?, chat_id: row.get(10)?, created: row.get(11)?, sessions, source: None, owner, proof,
             direction: if row.get::<_, String>(13)? == "assistant" { Direction::Assistant } else { Direction::User },
@@ -150,13 +157,13 @@ enum Standing {
     Working,
     Waiting(Option<String>),
     TurnEnded { failed: Option<String> },
-    Closed,
+    Closed { unfinished: Option<String> },
     Never,
 }
 
 impl Assistants {
     /// The open Chat that holds a Linked Chat's conversation, wherever that went.
-    fn current(&self, linked: &Linked) -> Option<Chat> {
+    pub(super) fn current(&self, linked: &Linked) -> Option<Chat> {
         linked.chat_id.as_ref().and_then(|id| self.chats.session_chat(id)).filter(|chat| !chat.closing)
             .or_else(|| linked.sessions.iter().rev().find_map(|key| self.chats.driving(key)))
     }
@@ -167,16 +174,17 @@ impl Assistants {
             State::Starting | State::Opening => Standing::Starting,
             State::Failed | State::Cancelled | State::Withdrawn => Standing::Never,
             State::Started => match self.current(linked) {
-                None => Standing::Closed,
+                None => Standing::Closed { unfinished: linked.unfinished.clone() },
                 Some(chat) if chat.status == Status::Waiting => Standing::Waiting(chat.why()),
                 Some(chat) if self.chats.engaged(&chat.id) => Standing::Working,
-                Some(chat) => Standing::TurnEnded { failed: chat.failed().then(|| chat.why().unwrap_or_else(|| "It stopped with an error.".to_owned())) },
+                Some(chat) if chat.dormant => Standing::TurnEnded { failed: linked.unfinished.clone() },
+                Some(chat) => Standing::TurnEnded { failed: chat.failed().then(|| chat.why().unwrap_or_else(|| "It stopped with an error.".to_owned())).or_else(|| self.chats.cut_short(&chat.id)) },
             },
         }
     }
 
     /// Whether it takes one of its Assistant's places. One that waits for the user keeps its place, as answering resumes it at once.
-    fn occupies(&self, linked: &Linked) -> bool {
+    pub(super) fn occupies(&self, linked: &Linked) -> bool {
         match linked.state {
             State::Starting | State::Opening => true,
             State::Started => self.current(linked).is_some_and(|chat| self.chats.engaged(&chat.id)),
@@ -189,6 +197,7 @@ impl Assistants {
         match self.progress(linked) {
             Standing::Queued => linked.problem.is_some(),
             Standing::Starting | Standing::Working => false,
+            Standing::TurnEnded { .. } if linked.directions.iter().any(|direction| direction.state == Progress::Queued && direction.problem.is_none()) => false,
             _ => true,
         }
     }
@@ -200,7 +209,7 @@ impl Assistants {
         (!open).then(|| format!("It starts once {} is open again.", briefing::name(&linked.path)))
     }
 
-    fn linked(&self, id: &str) -> Option<(Assistant, Linked)> {
+    pub fn linked(&self, id: &str) -> Option<(Assistant, Linked)> {
         self.list().iter().find_map(|assistant| {
             let linked = assistant.threads.iter().flat_map(|thread| &thread.linked).find(|linked| linked.id == id)?;
             Some((assistant.clone(), linked.clone()))
@@ -210,7 +219,9 @@ impl Assistants {
     /// Starts what the limit allows, favouring the Thread with the fewest at work and then what has waited longest.
     pub(super) async fn admit(self: &Arc<Self>) -> io::Result<()> {
         let _admitting = self.admitting.lock().await;
+        for assistant in self.list().iter() { self.direct(assistant).await?; }
         for assistant in self.list().iter() {
+            self.conclude_summaries(assistant).await?;
             let mut busy: HashMap<&str, usize> = HashMap::new();
             let mut queued = Vec::new();
             for thread in &assistant.threads {
@@ -248,7 +259,7 @@ impl Assistants {
         Ok(())
     }
 
-    pub(super) fn admit_or_log(self: &Arc<Self>) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+    pub fn admit_or_log(self: &Arc<Self>) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async {
             if let Err(error) = self.admit().await { eprintln!("cannot start queued Linked Chats: {error}"); }
         })
@@ -260,8 +271,10 @@ impl Assistants {
         let id = linked.id.clone();
         let opening: String = self.db.lock().unwrap().query_row("SELECT opening FROM linked_chats WHERE id = ?", [id], |row| row.get(0)).map_err(io::Error::other)?;
         let chat = self.chats.create_linked(chat, linked.project.clone(), Path::new(&linked.path), &rig).await?;
+        let directing = self.directing.lock().await;
         match self.advance(&linked.id, State::Starting, State::Opening, None).await {
             Ok(true) => {}
+            Ok(false) if self.linked(&linked.id).is_some_and(|(_, linked)| linked.state == State::Started) => return self.trace(&chat.id).await,
             refused => {
                 self.chats.end(&chat.id);
                 return refused.map(|_| ());
@@ -269,6 +282,7 @@ impl Assistants {
         }
         self.chats.send_opening(&chat.id, &opening);
         if let Err(error) = self.advance(&linked.id, State::Opening, State::Started, None).await { eprintln!("cannot record a Linked Chat's opening message: {error}"); }
+        drop(directing);
         self.trace(&chat.id).await
     }
 
@@ -286,7 +300,7 @@ impl Assistants {
     }
 
     /// Records the Chat, Session and checkout a Linked Chat is in now.
-    async fn trace_chat(&self, chat: &Chat) -> io::Result<()> {
+    pub(super) async fn trace_chat(&self, chat: &Chat) -> io::Result<()> {
         if chat.parent.is_some() || !matches!(chat.owner, Owner::Project(_)) { return Ok(()); }
         let assistants = self.list();
         let Some(linked) = assistants.iter().flat_map(|assistant| &assistant.threads).flat_map(|thread| &thread.linked)
@@ -325,6 +339,17 @@ impl Assistants {
         self.trace_all().await
     }
 
+    /// Records whether a Linked Chat's work was still incomplete when its Chat closed.
+    async fn trace_end(&self, chat: &Chat) -> io::Result<()> {
+        self.trace_chat(chat).await?;
+        // One that never woke did nothing since it last closed.
+        if chat.dormant || !self.list().iter().flat_map(|assistant| &assistant.threads).flat_map(|thread| &thread.linked).any(|linked| linked.chat_id.as_ref() == Some(&chat.id)) { return Ok(()); }
+        let whole = chat.called == Some((Status::Done, chat.status_since));
+        let unfinished = if whole { chat.failed().then(|| chat.why().unwrap_or_else(|| "It stopped with an error.".to_owned())) } else { Some("It was closed in the middle of a turn.".to_owned()) };
+        let id = chat.id.clone();
+        self.write(move |db| db.execute("UPDATE linked_chats SET unfinished = ? WHERE chat = ?", params![unfinished, id]).map(|_| ())).await
+    }
+
     async fn trace_all(&self) -> io::Result<()> {
         for chat in self.chats.list() { self.trace_chat(&chat).await?; }
         Ok(())
@@ -333,14 +358,25 @@ impl Assistants {
     /// Settles what an earlier Host left, then follows every Chat that could free a place or move.
     pub(super) async fn follow_linked(self: &Arc<Self>) -> io::Result<()> {
         let mut lifecycle = self.chats.lifecycle();
+        self.recover_directions().await?;
+        self.recover_summaries().await?;
         self.recover_linked().await?;
-        let assistants = Arc::clone(self);
+        let (assistants, mut changed) = (Arc::clone(self), self.subscribe());
         tokio::spawn(async move {
             assistants.admit_or_log().await;
             loop {
-                let traced = match lifecycle.recv().await {
-                    Ok(Lifecycle::Session(id, _) | Lifecycle::Status(id, _)) => assistants.trace(&id).await,
-                    Ok(Lifecycle::Ended(chat) | Lifecycle::Called(chat)) => assistants.trace_chat(&chat).await,
+                let event = tokio::select! {
+                    event = lifecycle.recv() => event,
+                    open = changed.changed() => {
+                        if open.is_err() { break; }
+                        assistants.admit_or_log().await;
+                        continue;
+                    }
+                };
+                let traced = match event {
+                    Ok(Lifecycle::Session(id, _) | Lifecycle::Status(id, _) | Lifecycle::Moved(id)) => assistants.trace(&id).await,
+                    Ok(Lifecycle::Called(chat)) => assistants.trace_chat(&chat).await,
+                    Ok(Lifecycle::Ended(chat)) => assistants.trace_end(&chat).await,
                     Ok(_) => continue,
                     Err(RecvError::Lagged(_)) => assistants.trace_all().await,
                     Err(RecvError::Closed) => break,
@@ -410,14 +446,15 @@ pub fn tool() -> Value {
         "description": crate::templates::tools::LINKED_CHATS,
         "inputSchema": {
             "type": "object", "properties": {
-                "action": { "type": "string", "enum": ["list", "inspect", "start", "watch"] },
+                "action": { "type": "string", "enum": ["list", "inspect", "start", "watch", "follow_up", "resume", "summarize"] },
                 "project": text("For `start`: a Project's id, from home_projects."),
                 "title": text("For `start`: a few words that name the task."),
-                "text": text("For `start`: the Chat's whole opening message."),
+                "text": text("For `start`: the Chat's whole opening message. For `follow_up` and `resume`: its next instruction. For `summarize`: what the user wants to know."),
                 "rig": text("For `start`: a Rig's name, from list_rigs."),
                 "model": text("For `start`: a model the Rig's Agent offers, instead of the Rig's own."),
                 "effort": text("For `start`: an effort level that model supports, instead of the Rig's own."),
-                "linked": text("For `inspect`, and optionally `watch`: a Linked Chat's id."),
+                "linked": text("For `inspect`, `follow_up` and `resume`, and optionally `watch`: a Linked Chat's id."),
+                "group": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": GROUP, "description": "For `summarize`: the ids of the Linked Chats to cover." },
                 "before": { "type": "integer", "minimum": 0, "description": "For `inspect`: reads the messages before this position." },
             },
             "required": ["action"], "additionalProperties": false,
@@ -427,12 +464,15 @@ pub fn tool() -> Value {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Ask {
     List {},
     Inspect { linked: String, before: Option<usize> },
     Start(Task),
     Watch { linked: Option<String> },
+    FollowUp { linked: String, text: String },
+    Resume { linked: String, text: String },
+    Summarize { group: Vec<String>, text: String },
 }
 
 #[derive(Deserialize)]
@@ -461,6 +501,9 @@ pub async fn call(state: &AppState, chat: Chat, arguments: Value) -> Value {
         Ask::Inspect { linked, before } => read(state, &scope, &linked, before).await,
         Ask::Start(task) => start(state, &scope, task).await,
         Ask::Watch { linked } => watch(state, &scope, &chat, linked).await,
+        Ask::FollowUp { linked, text } => follow_up(state, &scope, &linked, &text, false).await,
+        Ask::Resume { linked, text } => follow_up(state, &scope, &linked, &text, true).await,
+        Ask::Summarize { group, text } => summarize(state, &scope, &group, &text).await,
     };
     answered.unwrap_or_else(|reason| tool_reply(reason, true))
 }
@@ -472,20 +515,31 @@ fn find(state: &AppState, scope: &Scope, id: &str) -> Result<Linked, String> {
 /// Its state in a sentence for an Agent.
 fn described(state: &AppState, linked: &Linked) -> String {
     let problem = linked.problem.as_deref();
-    match state.assistants.progress(linked) {
+    let mut text = match state.assistants.progress(linked) {
         Standing::Queued => problem.map_or_else(|| format!("queued until fewer than {LIMIT} of this Assistant's Linked Chats are at work"), |problem| format!("queued: {problem}")),
         Standing::Starting => "starting".to_owned(),
         Standing::Working => "working".to_owned(),
         Standing::Waiting(why) => why.map_or_else(|| "waiting for the user".to_owned(), |why| format!("waiting for the user: {why}")),
         Standing::TurnEnded { failed: Some(why) } => format!("stopped: {why}"),
         Standing::TurnEnded { failed: None } => problem.map_or_else(|| "turn ended".to_owned(), str::to_owned),
-        Standing::Closed => "closed; the user can reopen it".to_owned(),
+        Standing::Closed { unfinished } => format!("closed{}", unfinished.map_or_else(String::new, |why| format!(" with its work incomplete: {why}"))),
         Standing::Never => match linked.state {
             State::Cancelled => "cancelled by the user before it started".to_owned(),
             State::Withdrawn => "withdrawn, as the user excluded a Project".to_owned(),
             _ => format!("never started: {}", problem.unwrap_or("its Agent stopped")),
         },
+    };
+    if linked.direction == Direction::User { text.push_str("; the user directs it now"); }
+    for direction in &linked.directions {
+        text.push_str(match direction.state {
+            Progress::Asking => "; the user hasn't allowed reopening it for your message yet",
+            Progress::Queued => "; a follow-up waits",
+            Progress::Uncertain => "; a follow-up may not have arrived",
+        });
+        if let Some(problem) = &direction.problem { text.push_str(&format!(": {problem}")); }
     }
+    if let Some(why) = &linked.refused { text.push_str(&format!("; the last follow-up wasn't sent, as {why}")); }
+    text
 }
 
 fn line(state: &AppState, linked: &Linked) -> String {
@@ -533,7 +587,7 @@ async fn start(state: &AppState, scope: &Scope, task: Task) -> Result<Value, Str
     let proof = state.sessions.prove(&root).await.map_err(|error| error.to_string())?;
     let linked = Linked {
         id: new_id(), title, project: project.id.clone(), path: project.path.clone(), checkout: None, rig: rig.name, model, effort, state: State::Queued, problem: None,
-        direction: Direction::Assistant, chat_id: None, sessions: Vec::new(), source: None, created: now(), owner: project.owner().to_owned(), proof: Some(proof),
+        direction: Direction::Assistant, directions: Vec::new(), unfinished: None, authority: 0, refused: None, chat_id: None, sessions: Vec::new(), source: None, created: now(), owner: project.owner().to_owned(), proof: Some(proof),
     };
     let id = linked.id.clone();
     if !state.assistants.queue(scope, linked, text).await.map_err(|error| error.to_string())? { return Err(CHANGED.to_owned()); }
@@ -555,6 +609,28 @@ async fn start(state: &AppState, scope: &Scope, task: Task) -> Result<Value, Str
     let link = linked.source.as_ref().map(|source| briefing::linked(&linked.title, source));
     let value = json!({ "linked": id, "title": linked.title, "project": briefing::name(&linked.path), "status": status, "link": link });
     Ok(json!({ "content": [{ "type": "text", "text": value.to_string() }], "structuredContent": value, "isError": false }))
+}
+
+async fn follow_up(state: &AppState, scope: &Scope, id: &str, text: &str, resume: bool) -> Result<Value, String> {
+    let (linked, text) = (find(state, scope, id)?, text.trim());
+    if text.is_empty() || text.chars().count() > TEXT_CHARS { return Err(format!("Provide `text` of 1 to {TEXT_CHARS} characters.")); }
+    state.assistants.follow_up(scope, &linked, text.to_owned(), resume).await?;
+    let linked = find(state, scope, id)?;
+    if !resume { return Ok(tool_reply(line(state, &linked), false)); }
+    let value = json!({ "linked": id, "title": linked.title, "status": described(state, &linked) });
+    Ok(json!({ "content": [{ "type": "text", "text": value.to_string() }], "structuredContent": value, "isError": false }))
+}
+
+async fn summarize(state: &AppState, scope: &Scope, group: &[String], request: &str) -> Result<Value, String> {
+    let request = request.trim();
+    if group.is_empty() || group.len() > GROUP { return Err(format!("Name 1 to {GROUP} Linked Chats in `group`.")); }
+    if request.is_empty() || request.chars().count() > TEXT_CHARS { return Err("Say in `text` what the user wants to know.".to_owned()); }
+    let linked = group.iter().map(|id| find(state, scope, id)).collect::<Result<Vec<_>, _>>()?;
+    let text = match state.assistants.summarize(scope, linked, request.to_owned()).await? {
+        Some(settled) => format!("All of them have settled already, so you won't be asked again. Inspect them and write the summary now.\n{}", settled.join("\n")),
+        None => "You get one message once all of them have settled. End your turn instead of waiting for it.".to_owned(),
+    };
+    Ok(tool_reply(text, false))
 }
 
 /// Waits until one of the Thread's Linked Chats that is under way rests, or the calling turn ends.
@@ -579,7 +655,7 @@ async fn watch(state: &AppState, scope: &Scope, caller: &Chat, only: Option<Stri
     }
 }
 
-/// The card a started or queued Linked Chat shows in its Thread.
+/// The card a started, queued or reopened Linked Chat shows in its Thread.
 pub fn item(result: &Value) -> Option<Item> {
     #[derive(Deserialize)]
     struct Shown { linked: String, title: String }
@@ -609,10 +685,23 @@ pub async fn inspect(Extract(state): Extract<AppState>, Param(id): Param<String>
 pub enum Action {
     /// Takes it out of the queue.
     Cancel {},
+    /// Has the user direct it, or its Assistant again.
+    Direct { to: Direction },
+    /// Reopens it for one message its Assistant asked to send.
+    Allow { direction: String },
+    /// Drops one message that waits for it.
+    Discard { direction: String },
 }
 
-pub async fn act(Extract(state): Extract<AppState>, Param(id): Param<String>, Json(Action::Cancel {}): Json<Action>) -> Result<StatusCode, Failure> {
+pub async fn act(Extract(state): Extract<AppState>, Param(id): Param<String>, Json(action): Json<Action>) -> Result<StatusCode, Failure> {
     known(&state, &id)?;
-    if state.assistants.advance(&id, State::Queued, State::Cancelled, None).await.map_err(files::failure)? { return Ok(StatusCode::NO_CONTENT); }
-    Err((StatusCode::CONFLICT, "This Linked Chat already left the queue.".to_owned()))
+    match action {
+        Action::Cancel {} => if !state.assistants.advance(&id, State::Queued, State::Cancelled, None).await.map_err(files::failure)? {
+            return Err((StatusCode::CONFLICT, "This Linked Chat already left the queue.".to_owned()));
+        },
+        Action::Direct { to } => state.assistants.hand(&id, to).await?,
+        Action::Allow { direction } => state.assistants.allow(&id, &direction).await?,
+        Action::Discard { direction } => state.assistants.drop_direction(&id, &direction).await?,
+    }
+    Ok(StatusCode::NO_CONTENT)
 }

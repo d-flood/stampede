@@ -211,6 +211,10 @@
 					{:else if analysis}Starts a new Chat to write a report, only if something changed since the last one that reached you. It can read and do nothing else.
 						{#if report}Leaves it in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}.
 						{:else}It arrives on your Devices.{/if}
+					{:else if prompt?.to.kind === 'linked'}Sends {placeName(prompt.to)} this message on behalf of {nameOf(automation.assistant)} once its turn ends, unless you took that Chat over. {prompt.reopen ? 'Reopens the Chat if it’s closed.' : 'Not sent if the Chat is closed or its Agent isn’t running.'}
+						{#if report}Notes it in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}.
+						{:else if automation.delivery.kind === 'devices'}Notifies you on your Devices of how it went.
+						{:else}Tells you only if something goes wrong.{/if}
 					{:else if prompt}Sends {placeName(prompt.to)} this message as if you had, and its Agent acts on it. {prompt.reopen ? 'Starts that Agent if it isn’t running.' : 'Not sent if that Agent isn’t running.'}
 						{#if report}Notes it in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}.
 						{:else if automation.delivery.kind === 'devices'}Notifies you on your Devices of how it went.
