@@ -1,6 +1,5 @@
 import type { Automation } from '#lib/automations.svelte.ts';
 import { json, RequestError } from '#lib/files.svelte.ts';
-import { of } from '#lib/memory.svelte.ts';
 
 export type Interpreter = 'sh' | 'bash' | 'python' | 'node' | 'powershell';
 export const interpreters: Record<Interpreter, { name: string; extension: string }> = {
@@ -33,21 +32,20 @@ export type Server = {
 	storage: { place: string; problem?: string };
 };
 export type RigUse = { name: string; supported: boolean; usedAt?: number };
-/** One exact text proposed for an Assistant. The Host vouches for everything here but `claims`, which the proposing Agent wrote. */
+/** One exact text proposed for Home. The Host vouches for everything here but `claims`, which the proposing Agent wrote. */
 export type Revision = Material & {
 	revision: number;
 	name: string;
 	description: string;
 	digest: string;
 	claims: { source?: string; version?: string; dependencies: string[]; access: string[]; risks: string[] };
-	/** The Chat it came from; `own` for one of its Assistant's own Threads. */
+	/** The Chat it came from; `own` for one of Home's own Threads. */
 	origin: { chatId: string; title: string; project?: string; own: boolean };
 	createdAt: number;
 	decidedAt?: number;
 };
 export type Integration = {
 	id: string;
-	assistant: string;
 	status: 'proposed' | 'installed' | 'declined' | 'removed';
 	revision: number;
 	/** The revision in use. */
@@ -68,18 +66,17 @@ export type Dependent = Pick<Automation, 'id' | 'status' | 'held'> & { label: st
 export type Review = Integration & { activeText?: string; pendingText?: string; diff?: string; activeProgram?: string; pendingProgram?: string; pendingRuntimes?: Runtime[]; server?: Server; rigs?: RigUse[]; dependents?: Dependent[] };
 export type Action = { action: 'approve' | 'restore'; revision: number; digest: string } | { action: 'decline' | 'disable' | 'enable' | 'forget'; revision: number } | { action: 'remove'; revision: number; keepSecrets?: boolean };
 
-export const integrationsView = $state<{ open: boolean; id?: string; /** Home's, without one. */ assistant?: string }>({ open: false });
+export const integrationsView = $state<{ open: boolean; id?: string }>({ open: false });
 
-export function openIntegrations(assistant?: string, id?: string) {
-	integrationsView.assistant = assistant;
+export function openIntegrations(id?: string) {
 	integrationsView.id = id;
 	integrationsView.open = true;
 }
 
 const post = (body: object): RequestInit => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
-export async function integrations(assistant?: string): Promise<Integration[]> {
-	return json(await fetch(of('/api/home/integrations', assistant)));
+export async function integrations(): Promise<Integration[]> {
+	return json(await fetch('/api/home/integrations'));
 }
 
 export async function inspect(id: string): Promise<Review> {

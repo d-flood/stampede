@@ -44,7 +44,7 @@ pub const SCOPED: [Scoped; 7] = [
     Scoped {
         name: linked::TOOL,
         tool: linked::tool,
-        refusal: |chat| (chat.parent.is_some() || !matches!(chat.owner, Owner::Assistant(_))).then_some("Only an Assistant's Thread can start Linked Chats."),
+        refusal: |chat| (chat.parent.is_some() || chat.duty.is_some() || matches!(chat.owner, Owner::Drawer)).then_some("Only a Project Chat or a Home Thread can start Linked Chats."),
         call: |state, chat, arguments| Box::pin(linked::call(state, chat, arguments)),
     },
     Scoped {

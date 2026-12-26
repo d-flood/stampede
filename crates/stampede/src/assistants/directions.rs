@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use tokio::sync::MutexGuard;
 
-use super::{Assistant, Assistants, linked::{LIMIT, Linked, State}, new_id, now, scope::{self, Scope}};
+use super::{Assistant, Assistants, coordination::{Director, Group, Origin}, linked::{LIMIT, Linked, State}, new_id, now, scope::{self, Scope}};
 use crate::{automations::delivery::Conversations, chats::{Chat, errand::Errand, project}, files::{self, Failure}, holder::Owner, templates};
 
 /// How many follow-ups may wait for one Linked Chat.
@@ -134,20 +134,20 @@ impl Assistants {
 
     fn linked_to(&self, chat: &str) -> Option<Linked> {
         let chat = self.chats.session_chat(chat)?;
-        self.list().iter().flat_map(|assistant| &assistant.threads).flat_map(|thread| &thread.linked).find(|linked| linked.holds(&chat)).cloned()
+        self.roster().links().find(|linked| linked.holds(&chat)).cloned()
     }
 
     pub(super) async fn hand(&self, id: &str, to: Direction) -> Result<(), Failure> {
         let _directing = self.directing.lock().await;
         let (linked, wanted) = (id.to_owned(), to);
         if self.write(move |db| transfer(db, &linked, to)).await.map_err(files::failure)? { return Ok(()); }
-        if self.linked(id).is_some_and(|(_, linked)| linked.direction == wanted) { return Ok(()); }
+        if self.roster().find(id).is_some_and(|(_, linked)| linked.direction == wanted) { return Ok(()); }
         Err((StatusCode::CONFLICT, "This Linked Chat hasn’t started, so there is nothing to direct.".to_owned()))
     }
 
     /// Takes a Thread's message for a Linked Chat: to wait for its turn, or, for a closed one, for the user to reopen it.
     pub(super) async fn follow_up(self: &Arc<Self>, scope: &Scope, linked: &Linked, text: String, resume: bool) -> Result<(), String> {
-        let (thread, revision) = scope.asker().ok_or(scope::UNHELD)?;
+        let origin = scope.origin()?;
         if linked.state != State::Started { return Err("That Linked Chat hasn't started.".to_owned()); }
         if linked.direction == Direction::User { return Err(TAKEN.to_owned()); }
         let open = self.current(linked);
@@ -157,12 +157,14 @@ impl Assistants {
             self.resumable(linked).await?;
             "asking"
         };
-        let (assistant, asking) = self.thread(thread).ok_or(scope::UNHELD)?;
-        let from = format!("{} · {}", sender(&assistant), asking.title);
-        let (thread, id, authority) = (thread.to_owned(), linked.id.clone(), linked.authority);
+        let from = match &origin {
+            Origin::Thread(thread, _) => format!("Home · {}", self.thread(thread).ok_or(scope::UNHELD)?.1.title),
+            Origin::Chat(starter) => starter.title.clone(),
+        };
+        let (id, authority) = (linked.id.clone(), linked.authority);
         self.write(move |db| {
-            if !scope::unchanged(db, &thread, revision)? { return Ok(Err(super::home::CHANGED)); }
-            accept(db, &id, authority, &from, Some(&thread), None, true, &text, state)
+            if !origin.stands(db)? { return Ok(Err(super::home::CHANGED)); }
+            accept(db, &id, authority, &from, origin.keys().0, None, true, &text, state)
         }).await.map_err(|error| error.to_string())??;
         self.admit().await.map_err(|error| error.to_string())
     }
@@ -171,8 +173,8 @@ impl Assistants {
     pub async fn schedule(self: &Arc<Self>, id: &str, rule: Rule, text: &str, reopen: bool) -> Result<String, String> {
         let (assistant, linked) = self.linked(id).ok_or("That Linked Chat is no longer recorded.")?;
         self.reachable(&linked, reopen).await?;
-        if self.current(&linked).is_none() { self.reopen(&assistant, &linked).await?; }
-        let (from, linked, text, authority) = (format!("{} · Automation", sender(&assistant)), id.to_owned(), text.to_owned(), linked.authority);
+        if self.current(&linked).is_none() { self.reopen(Director::Home(&assistant), &linked).await?; }
+        let (from, linked, text, authority) = ("Home · Automation".to_owned(), id.to_owned(), text.to_owned(), linked.authority);
         self.write(move |db| accept(db, &linked, authority, &from, None, Some(&rule), reopen, &text, "queued")).await.map_err(|error| error.to_string())??;
         self.admit().await.map_err(|error| error.to_string())?;
         let waits = self.linked(id).is_some_and(|(_, linked)| linked.directions.iter().any(|direction| direction.state == Progress::Queued));
@@ -200,11 +202,11 @@ impl Assistants {
         session.project_id().map(str::to_owned).ok_or_else(|| "Its Project is no longer known.".to_owned())
     }
 
-    async fn reopen(self: &Arc<Self>, assistant: &Assistant, linked: &Linked) -> Result<Chat, String> {
+    async fn reopen(self: &Arc<Self>, director: Director<'_>, linked: &Linked) -> Result<Chat, String> {
         let project = self.resumable(linked).await?;
-        let scope = self.whole(assistant).await?;
+        let scope = director.scope(self).await?;
         let place = scope.projects.iter().find(|known| known.id == project).map(|known| PathBuf::from(&known.path)).filter(|path| !scope.bars(path));
-        let place = place.ok_or_else(|| outside(assistant, linked.checkout.as_deref().unwrap_or(&linked.path)))?;
+        let place = place.ok_or_else(|| outside(linked.checkout.as_deref().unwrap_or(&linked.path)))?;
         self.sessions.projects.open(&place.to_string_lossy()).map(|_| ())?;
         let key = linked.sessions.last().cloned().ok_or(ENDED)?;
         let chat = self.sessions.open(key, Owner::Project(project), None, Arc::clone(&self.chats)).await.map_err(|error| error.to_string())?;
@@ -216,8 +218,9 @@ impl Assistants {
     /// Reopens a Linked Chat for the one message the user allowed.
     pub(super) async fn allow(self: &Arc<Self>, id: &str, direction: &str) -> Result<(), Failure> {
         let gone = || (StatusCode::CONFLICT, GONE.to_owned());
-        let (assistant, linked) = self.linked(id).filter(|(_, linked)| linked.directions.iter().any(|waiting| waiting.id == direction && waiting.state == Progress::Asking)).ok_or_else(gone)?;
-        if self.current(&linked).is_none() { self.reopen(&assistant, &linked).await.map_err(|reason| (StatusCode::CONFLICT, reason))?; }
+        let roster = self.roster();
+        let (director, linked) = roster.find(id).filter(|(_, linked)| linked.directions.iter().any(|waiting| waiting.id == direction && waiting.state == Progress::Asking)).ok_or_else(gone)?;
+        if self.current(linked).is_none() { self.reopen(director, linked).await.map_err(|reason| (StatusCode::CONFLICT, reason))?; }
         let (id, authority) = (direction.to_owned(), linked.authority);
         let allowed = self.write(move |db| Ok(db.execute("UPDATE directions SET state = 'queued', created = ? WHERE id = ? AND state = 'asking' AND authority = ? AND EXISTS (SELECT 1 FROM linked_chats l WHERE l.id = linked AND l.direction = 'assistant' AND l.authority = directions.authority)", params![now(), id, authority])? > 0)).await;
         if !allowed.map_err(files::failure)? { return Err(gone()); }
@@ -243,12 +246,13 @@ impl Assistants {
     }
 
     /// Sends each Linked Chat that is free the next message waiting for it, and records what holds up the others.
-    pub(super) async fn direct(self: &Arc<Self>, assistant: &Assistant) -> io::Result<()> {
-        let all = || assistant.threads.iter().flat_map(|thread| &thread.linked);
-        let waiting: Vec<_> = all().filter_map(|linked| Some((linked, linked.directions.iter().find(|waiting| waiting.state == Progress::Queued)?))).collect();
+    pub(super) async fn direct(self: &Arc<Self>, groups: &[Group<'_>]) -> io::Result<()> {
+        let waiting: Vec<_> = groups.iter().flat_map(|group| group.linked.iter().filter_map(move |linked| {
+            Some((group.director, linked, linked.directions.iter().find(|waiting| waiting.state == Progress::Queued)?))
+        })).collect();
         if waiting.is_empty() { return Ok(()); }
-        let mut busy = all().filter(|linked| self.occupies(linked)).count();
-        for (linked, next) in waiting {
+        let mut busy = groups.iter().flat_map(|group| group.linked).filter(|linked| self.occupies(linked)).count();
+        for (director, linked, next) in waiting {
             let id = linked.id.clone();
             if let Some(rule) = &next.rule {
                 // Automations load last, and only they know whether this one still stands.
@@ -265,20 +269,20 @@ impl Assistants {
             };
             let free = self.chats.takes_turn(&chat.id);
             if !free && !chat.dormant && chat.location_error.is_none() { continue; }
-            let held = self.hindrance(assistant, linked, &chat, next).await;
+            let held = self.hindrance(director, linked, &chat, next).await;
             if held != next.problem {
                 let (direction, problem) = (next.id.clone(), held.clone());
                 self.write(move |db| db.execute("UPDATE directions SET problem = ? WHERE id = ? AND state = 'queued'", params![problem, direction]).map(|_| ())).await?;
             }
             if held.is_some() || busy >= LIMIT && !self.occupies(linked) { continue; }
             if !self.occupies(linked) { busy += 1; }
-            if free { self.send(assistant, linked, &chat, next).await?; } else { self.rouse(chat.id, next.id.clone()); }
+            if free { self.send(director, linked, &chat, next).await?; } else { self.rouse(chat.id, next.id.clone()); }
         }
         Ok(())
     }
 
     /// What keeps a free Chat from getting a message until the user acts.
-    async fn hindrance(self: &Arc<Self>, assistant: &Assistant, linked: &Linked, chat: &Chat, next: &Directed) -> Option<String> {
+    async fn hindrance(self: &Arc<Self>, director: Director<'_>, linked: &Linked, chat: &Chat, next: &Directed) -> Option<String> {
         if chat.ended.is_some() || chat.gone { return Some(ENDED.to_owned()); }
         if let Some(error) = &chat.location_error { return Some(error.clone()); }
         if chat.dormant && !next.reopens { return Some(ASLEEP.to_owned()); }
@@ -286,20 +290,24 @@ impl Assistants {
             && let Some(cut) = self.chats.cut_short(&chat.id) {
             return Some(format!("Waits, as the last turn didn’t finish. {cut}"));
         }
-        match self.whole(assistant).await {
-            Ok(scope) => (!reaches(&scope, chat)).then(|| outside(assistant, &chat.cwd.to_string_lossy())),
+        match director.scope(self).await {
+            Ok(scope) => (!reaches(&scope, chat)).then(|| outside(&chat.cwd.to_string_lossy())),
             Err(reason) => Some(reason),
         }
     }
 
     /// Claims a message, unless who may direct the Chat or what its Assistant may read changed, and sends it before anyone else can.
-    async fn send(&self, assistant: &Assistant, linked: &Linked, chat: &Chat, next: &Directed) -> io::Result<()> {
+    async fn send(&self, director: Director<'_>, linked: &Linked, chat: &Chat, next: &Directed) -> io::Result<()> {
         let _directing = self.directing.lock().await;
-        let (id, owner, revision, authority) = (next.id.clone(), assistant.id.clone(), assistant.scope_revision, linked.authority);
+        let (owner, revision) = match director {
+            Director::Home(home) => (Some(home.id.clone()), home.scope_revision),
+            Director::Chat(_) => (None, 0),
+        };
+        let (id, authority) = (next.id.clone(), linked.authority);
         let claimed = self.write(move |db| Ok(db.execute("
             UPDATE directions SET state = 'sending' WHERE id = ?1 AND state = 'queued' AND authority = ?2
                 AND EXISTS (SELECT 1 FROM linked_chats l WHERE l.id = linked AND l.direction = 'assistant' AND l.authority = directions.authority)
-                AND EXISTS (SELECT 1 FROM assistants a WHERE a.id = ?3 AND a.enabled = 1 AND a.scope_revision = ?4)", params![id, authority, owner, revision])? > 0)).await?;
+                AND (?3 IS NULL OR EXISTS (SELECT 1 FROM assistants a WHERE a.id = ?3 AND a.enabled = 1 AND a.scope_revision = ?4))", params![id, authority, owner, revision])? > 0)).await?;
         if !claimed { return Ok(()); }
         let state = if self.chats.send_turn(chat, &templates::directed(&next.from, &next.text)) { "sent" } else { "queued" };
         let id = next.id.clone();
@@ -334,16 +342,11 @@ fn accept(db: &Transaction, linked: &str, authority: i64, from: &str, thread: Op
     Ok(Ok(()))
 }
 
-/// What the user knows an Assistant by.
-fn sender(assistant: &Assistant) -> String {
-    assistant.project.as_ref().map_or("Home".to_owned(), |path| format!("{} assistant", super::briefing::name(path)))
-}
-
 /// Whether a Chat works where the scope lets its Assistant act, whatever Project it started in.
 pub(super) fn reaches(scope: &Scope, chat: &Chat) -> bool {
     project(chat).is_some_and(|id| scope.projects.iter().any(|known| known.id == id)) && !scope.bars(&chat.cwd)
 }
 
-fn outside(assistant: &Assistant, place: &str) -> String {
-    format!("It works in {place} now, where {} may not direct it.", assistant.called())
+fn outside(place: &str) -> String {
+    format!("It works in {place} now, outside the scope of the conversation that started it.")
 }

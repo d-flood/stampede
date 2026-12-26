@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { nameOf } from '#lib/assistants.svelte.ts';
-	import { memoryView, settleSuggestion, type Suggestion } from '#lib/memory.svelte.ts';
+
+	import { settleSuggestion, type Suggestion } from '#lib/memory.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Card from '#lib/ui/Card.svelte';
 	import InlineWarning from '#lib/ui/InlineWarning.svelte';
@@ -28,7 +28,7 @@
 	<div class="suggestion">
 		<h4 id="{id}-title">A memory may be out of date</h4>
 		<dl>
-			<dt>{suggestion.pinned ? 'You pinned' : `${nameOf(memoryView.assistant)} knows`}</dt>
+			<dt>{suggestion.pinned ? 'You pinned' : `Home knows`}</dt>
 			<dd>{suggestion.content}</dd>
 			<dt>Consolidation suggests</dt>
 			<dd>{suggestion.suggested}</dd>

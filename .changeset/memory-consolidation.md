@@ -2,4 +2,4 @@
 bump: minor
 ---
 
-Let Home or a Project assistant learn in the background from what you write to it. Turn on Memory consolidation in What Home knows with a Rig and a limit of turns: it runs only for new messages, shows what each pass used and learned, and asks before replacing anything you settled.
+Turn on Memory consolidation in What Home knows and choose a Rig and turn limit. Home learns from new messages, shows what each pass used and learned, and asks before replacing anything you settled.

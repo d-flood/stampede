@@ -917,7 +917,7 @@ impl Sessions {
             let resumable = ended.is_none() && !gone;
             let mut rig = matching_rig(&config.rigs, agent, &store, preferred.as_deref())
                 .or_else(|| (!resumable).then(|| config.rigs.iter().find(|rig| rig.agent == agent).cloned().unwrap_or_else(|| Rig::starter(agent))))
-                .ok_or_else(|| io::Error::other("No Rig matches the Session's history store."))?;
+                .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "No Rig matches the Session's history store."))?;
             let rigs = if resumable { eligible_rigs(&config.rigs, agent, &store, &rig.name) } else { Vec::new() };
             if let (Owner::Assistant(_), Some(name)) = (&owner, preferred) { rig.name = name; }
             let owner = match owner {

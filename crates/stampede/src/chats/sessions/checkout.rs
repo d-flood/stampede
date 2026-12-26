@@ -74,38 +74,14 @@ impl Lost {
     }
 }
 
-fn family(host: &str, identity: &str) -> String {
-    crate::files::hash(format!("{host}\0{identity}").as_bytes())[..16].to_owned()
-}
-
-/// Whether what is at a path now is in a family, if anything is.
-fn present(host: &str, wanted: &str, path: &Path) -> Option<bool> {
-    path.is_dir().then(|| platform::identity(crate::git::common_dir_sync(path).as_deref().unwrap_or(path)).is_ok_and(|identity| family(host, &identity) == wanted))
-}
-
 impl Proof {
     /// Names its repository, which its local worktrees share and a clone doesn't. A plain folder is a family of its own.
     pub fn family(&self) -> String {
-        family(&self.host, self.checkout.as_ref().map_or(&self.folder, |checkout| &checkout.repository))
-    }
-
-    /// The family its main checkout was before it became a repository.
-    pub fn origin(&self) -> Option<String> {
-        self.checkout.as_ref().and_then(|checkout| platform::identity(&checkout.main).ok()).map(|identity| family(&self.host, &identity))
-    }
-
-    /// The directory that stands for its whole family.
-    pub fn main(&self) -> &Path {
-        self.checkout.as_ref().map_or(&self.path, |checkout| &checkout.main)
+        self.checkout.as_ref().map_or_else(|| format!("folder:{}", self.folder), |checkout| format!("git:{}", checkout.repository))
     }
 
     pub fn id(&self) -> String {
         projects::id(&self.path.to_string_lossy())
-    }
-
-    /// Whether this and `other` are one directory, though it may have moved.
-    pub fn same(&self, other: &Self) -> bool {
-        self.host == other.host && self.folder == other.folder && self.family() == other.family()
     }
 
     pub fn lost(&self, host: &str) -> Option<Lost> {
@@ -199,53 +175,6 @@ impl Sessions {
             path: path.to_owned(), host: self.host.clone(), folder: platform::identity(path)?,
             checkout: checkout.as_ref().map(|checkout| Identity::capture(&self.host, checkout)).transpose()?,
         })
-    }
-
-    /// Every directory that is verifiably of `family` now, among the worktrees of `last` and the open Projects.
-    pub async fn relatives(&self, family: &str, last: &Proof) -> Vec<Proof> {
-        let mut found = Vec::new();
-        for project in self.projects.list().iter() {
-            if let Ok(proof) = self.prove(Path::new(&project.path)).await && proof.family() == family { found.push(proof); }
-        }
-        let common = found.iter().chain([last]).filter_map(|proof| proof.checkout.as_ref())
-            .find(|checkout| platform::identity(&checkout.common).is_ok_and(|repository| repository == checkout.repository)).map(|checkout| checkout.common.clone());
-        let mut paths = vec![last.path.clone()];
-        if let Some(common) = common && let Ok(list) = crate::git::run_alone(&common, &["worktree", "list", "--porcelain", "-z"]).await {
-            paths.extend(list.split("\0\0").filter_map(|tree| tree.split('\0').next()?.strip_prefix("worktree ")).map(|path| crate::paths::native(PathBuf::from(path))));
-        }
-        for path in paths {
-            if found.iter().any(|proof| proof.path == path) { continue; }
-            if let Ok(proof) = self.prove(&path).await && proof.family() == family { found.push(proof); }
-        }
-        found
-    }
-
-    /// The Projects this Host has known in a family, with the worktrees of it that are gone, and the paths filed under them that something else took over.
-    pub async fn kin(&self, family: &str) -> io::Result<(Vec<Known>, Vec<PathBuf>)> {
-        let (known, host, wanted) = (self.known().await?, self.host.clone(), family.to_owned());
-        tokio::task::spawn_blocking(move || {
-            let now = |project: &Known| present(&host, &wanted, Path::new(&project.path));
-            let judged: Vec<_> = known.into_iter().map(|project| (now(&project), project)).collect();
-            let present: std::collections::HashSet<_> = judged.iter().filter(|(kin, _)| *kin == Some(true)).map(|(_, project)| project.id.clone()).collect();
-            let (mut kin, mut strangers) = (Vec::new(), Vec::new());
-            for (now, mut project) in judged {
-                let parent = project.parent.as_ref().is_some_and(|parent| present.contains(parent));
-                if now.unwrap_or(parent) {
-                    // Without its parent here, it would admit another family's history.
-                    if !parent { project.parent = None; }
-                    kin.push(project);
-                } else if parent {
-                    strangers.push(PathBuf::from(project.path));
-                }
-            }
-            (kin, strangers)
-        }).await.map_err(io::Error::other)
-    }
-
-    /// Whether one of the `known` Projects is in a family, as `kin` decides it.
-    pub fn related(&self, family: &str, project: &Known, known: &[Known]) -> bool {
-        let now = |project: &Known| present(&self.host, family, Path::new(&project.path));
-        now(project).unwrap_or_else(|| project.parent.as_ref().and_then(|parent| known.iter().find(|other| other.id == *parent)).and_then(now) == Some(true))
     }
 
     async fn record(&self, key: &SessionKey) -> io::Result<Option<Record>> {

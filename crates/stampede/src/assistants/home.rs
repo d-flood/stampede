@@ -151,7 +151,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + 
     tokio::task::spawn_blocking(work).await.map_err(|error| error.to_string())?
 }
 
-fn projects(state: &AppState, scope: &Scope) -> String {
+pub(super) fn projects(state: &AppState, scope: &Scope) -> String {
     let open = state.projects.list();
     let opened = |id: &str| open.iter().any(|project| project.id == id);
     let mut listed: Vec<_> = scope.projects.iter().filter(|project| opened(&project.id) || project.parent.is_none()).collect();
@@ -286,10 +286,6 @@ async fn draft(state: &AppState, scope: &Scope, project: &str, title: String, te
         Ok(target) => target,
         Err(reason) => return tool_reply(reason, true),
     };
-    let held = scope.asker().and_then(|(thread, _)| state.assistants.thread(thread)).and_then(|(_, thread)| thread.target);
-    if held.is_some_and(|held| held.project != target.id) {
-        return tool_reply("A draft from this Thread can only be for its own target. The user can start a Thread in the other checkout.", true);
-    }
     let proof = match state.sessions.prove(std::path::Path::new(&target.path)).await {
         Ok(proof) => proof,
         Err(error) => return tool_reply(error, true),

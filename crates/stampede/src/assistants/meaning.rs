@@ -269,7 +269,7 @@ impl Assistants {
             loop {
                 let present = assistants.home().map(|home| (home.meaning, home.taught, home.scope_revision));
                 // Home still has its model while it is turned off.
-                let away = present.is_none() && assistants.disabled().iter().any(|assistant| assistant.project.is_none());
+                let away = present.is_none() && !assistants.disabled().is_empty();
                 if !away && followed.as_ref() != Some(&present) {
                     followed = Some(present);
                     assistants.tend_meaning().await;
@@ -316,7 +316,7 @@ impl Assistants {
             let mut changed = self.subscribe();
             tokio::select! {
                 downloaded = self.download_model(&folder) => downloaded?,
-                _ = changed.wait_for(|assistants| assistants.iter().all(|assistant| assistant.meaning.is_none())) => return Ok(None),
+                _ = changed.wait_for(|roster| roster.assistants.iter().all(|assistant| assistant.meaning.is_none())) => return Ok(None),
             }
             usable(folder.clone()).await.map_err(unusable)?;
         }

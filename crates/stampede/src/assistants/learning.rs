@@ -38,7 +38,7 @@ fn spaced(text: &str) -> String {
     format!(" {} ", words.join(" "))
 }
 
-fn secret(text: &str) -> bool {
+pub(super) fn secret(text: &str) -> bool {
     if text.contains("-----BEGIN") { return true; }
     let random = |word: &str| {
         let count = |test: fn(&char) -> bool| word.chars().filter(test).count();

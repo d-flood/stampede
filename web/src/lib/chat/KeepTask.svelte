@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { assistantOfThread, assistants, nameOf } from '#lib/assistants.svelte.ts';
+	import { assistantOfThread, assistants } from '#lib/assistants.svelte.ts';
 	import { automations, when } from '#lib/automations.svelte.ts';
 	import AutomationItem from '#lib/automations/AutomationItem.svelte';
 	import { repeats } from '#lib/automations/schedule.ts';
@@ -38,7 +38,7 @@
 	const rig = $derived(targets.find(({ name }) => name === (edited.rig ?? linked?.rig))?.name ?? '');
 	/** The model and effort belong to the Rig they were offered with. */
 	const settings = $derived(linked && rig === linked.rig ? { model: linked.model, effort: linked.effort } : {});
-	const threads = $derived(assistant?.threads.filter(({ temporary, target }) => !temporary && !target?.lost && (!linked || !target || target.project === linked.project)) ?? []);
+	const threads = $derived(assistant?.threads.filter(({ temporary }) => !temporary) ?? []);
 	const destination = $derived(threads.find(({ id }) => id === edited.thread)?.id ?? (linked ? threads[0]?.id : undefined));
 	const settled = $derived(!!kept);
 	const complete = $derived(!!text.trim() && (!linked || (!!title.trim() && !!rig && !!destination)));
@@ -107,11 +107,10 @@
 				<label for="{id}-thread">{linked ? 'Keep it with' : 'Send it to'}</label>
 				<Select id="{id}-thread" bind:value={() => destination ?? '', (value) => (edited.thread = value)} disabled={busy || (!!linked && !threads.length)}>
 					{#if !linked}<option value="">My Devices</option>{:else if !threads.length}<option value="">No Thread to keep it with</option>{/if}
-					<optgroup label="{nameOf(assistant.id)}’s Threads">
+					<optgroup label="Home’s Threads">
 						{#each threads as { id, title } (id)}<option value={id}>{title}</option>{/each}
 					</optgroup>
 				</Select>
-				{#if linked && !threads.length}<InlineWarning>Create an ordinary Thread that works in {project} first.</InlineWarning>{/if}
 			{/if}
 			{#if error}<InlineWarning role="alert">{error}</InlineWarning>{/if}
 			{#if kept === null && assistant && !declined}

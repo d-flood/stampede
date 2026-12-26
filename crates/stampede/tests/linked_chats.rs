@@ -177,7 +177,7 @@ fn task(project: &str, rig: &str) -> Value {
 
 fn linked(hello: &Value, id: &str) -> Value {
     let threads = hello["assistants"].as_array().unwrap().iter().flat_map(|assistant| assistant["threads"].as_array().unwrap());
-    threads.flat_map(|thread| thread["linked"].as_array().into_iter().flatten()).find(|linked| linked["id"] == id).unwrap_or_else(|| panic!("{id} isn't listed")).clone()
+    threads.chain(hello["projectLinks"].as_array().into_iter().flatten()).flat_map(|thread| thread["linked"].as_array().into_iter().flatten()).find(|linked| linked["id"] == id).unwrap_or_else(|| panic!("{id} isn't listed")).clone()
 }
 
 /// Opens a Thread and gives the Chat that holds it.
@@ -190,6 +190,60 @@ pub async fn hold(socket: &mut Socket, thread: &Value) -> String {
             if let Some(chat) = held { break chat; }
         }
     }).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_project_chat_can_start_and_direct_work_in_its_own_worktrees_without_home() {
+    let host = Host::new().await;
+    let root = host.scratch.path();
+    let repo = init(root, "repo");
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "Start"]);
+    git(root, &["clone", "-q", "repo", "other"]);
+    let (mut socket, _) = host.connect("laptop").await;
+    let mut ids = Vec::new();
+    for path in [repo, root.join("other")] {
+        control(&mut socket, json!({ "type": "project.open", "path": path })).await;
+        ids.push(next_control(&mut socket, "project.opened").await["projectId"].as_str().unwrap().to_owned());
+    }
+    let [here, other] = &ids[..] else { unreachable!() };
+    control(&mut socket, json!({ "type": "chat.create", "projectId": here, "rig": "two" })).await;
+    let parent = next_control(&mut socket, "chat.created").await["chat"]["id"].as_str().unwrap().to_owned();
+    let projects = host.answered(&parent, json!({ "action": "projects" })).await;
+    assert!(projects.contains(here) && !projects.contains(other), "{projects}");
+    let create = |project: &str| json!({ "action": "create_worktree", "project": project, "branch": "feature" });
+    assert!(host.refused(&parent, create(other)).await.contains("knows no Project"));
+    assert!(host.refused(&parent, task(other, "one")).await.contains("knows no Project"));
+    let created = host.call(&parent, create(here)).await;
+    let tree = created["structuredContent"]["project"].as_str().unwrap_or_else(|| panic!("{created}"));
+    let (one, _) = host.start(&parent, tree, "one").await;
+    host.reached("one").await;
+    let hello = host.hello().await;
+    assert!(hello["assistants"].as_array().unwrap().is_empty());
+    let worktree = hello["projects"].as_array().unwrap().iter().find(|p| p["id"] == tree).unwrap();
+    assert_eq!(worktree["worktree"]["parent"], *here);
+    let child = linked(&hello, &one)["chatId"].as_str().unwrap().to_owned();
+    let chat = hello["chats"].as_array().unwrap().iter().find(|c| c["id"] == child).unwrap();
+    assert_eq!(chat["owner"]["project"], tree);
+    assert_eq!(chat["cwd"], worktree["path"]);
+    assert!(chat["parent"].is_null());
+    assert_eq!(host.received("one"), ["Do one"]);
+
+    let (four, _) = host.start(&child, here, "four").await;
+    host.reached("four").await;
+    let (queued, status) = host.start(&parent, here, "five").await;
+    assert!(status.starts_with("queued"), "{status}");
+    assert!(host.refused(&parent, json!({ "action": "inspect", "linked": four })).await.contains("no Linked Chat"));
+    assert_eq!(host.http("POST", &format!("linked/{queued}"), json!({ "action": "cancel" })).await.0, 204);
+    host.release("four");
+    host.answered(&parent, json!({ "action": "follow_up", "linked": one, "text": "Check it." })).await;
+    host.release("one");
+    host.reached("one-2").await;
+    assert!(host.received("one")[1].ends_with("Check it."));
+    assert!(host.answered(&parent, json!({ "action": "inspect", "linked": one })).await.contains("Finished one."));
+    control(&mut socket, json!({ "type": "chat.close", "chatId": parent })).await;
+    host.release("one-2");
+    let hello = host.hello().await;
+    assert!(hello["chats"].as_array().unwrap().iter().any(|c| c["id"] == child && c["closing"] != true));
 }
 
 #[tokio::test]
@@ -218,6 +272,8 @@ async fn linked_chats_start_within_a_shared_limit_and_get_their_message_once() {
     assert!(host.refused(&general, with("rig", "absent")).await.contains("no longer configured"));
     assert!(host.refused(&general, with("mode", "bypassPermissions")).await.contains("unknown field `mode`"));
     assert!(host.refused(&general, with("project", "absent")).await.contains("knows no Project"));
+    let branch = json!({ "action": "create_worktree", "project": beta, "branch": "feature" });
+    assert!(host.refused(&passing, branch.clone()).await.contains("Temporary Thread"));
     assert!(host.refused(&passing, json!({ "action": "list" })).await.contains("Temporary Thread"));
     assert!(host.start(&general, alpha, "broken").await.1.starts_with("never started: "));
     let hello = host.hello().await;
@@ -241,7 +297,8 @@ async fn linked_chats_start_within_a_shared_limit_and_get_their_message_once() {
     let (first, second) = (chat(&hello, &one), chat(&hello, &asks));
     assert_eq!((&first["owner"], &first["status"]), (&json!({ "project": alpha }), &json!("working")));
     assert_eq!((&second["owner"], &second["status"]), (&json!({ "project": beta }), &json!("waiting")));
-    assert!(host.refused(first["id"].as_str().unwrap(), task(alpha, "two")).await.contains("Only an Assistant's Thread"));
+    assert!(host.refused(first["id"].as_str().unwrap(), task(beta, "two")).await.contains("knows no Project"));
+    assert!(host.refused(first["id"].as_str().unwrap(), json!({ "action": "inspect", "linked": asks })).await.contains("no Linked Chat"));
     assert_eq!((&linked(&hello, &four)["state"], &linked(&hello, &two)["state"]), (&json!("queued"), &json!("queued")));
 
     // A blocked turn keeps its place through a restart, and the Thread with nothing at work goes first.
@@ -286,6 +343,7 @@ async fn linked_chats_start_within_a_shared_limit_and_get_their_message_once() {
     assert_eq!(host.http("PUT", &format!("projects/{beta}"), json!({ "excluded": true })).await.0, 204);
     host.linked(&asks, |linked| linked["directions"].is_null()).await;
     host.linked(&five, |linked| linked["state"] == "withdrawn").await;
+    assert!(host.refused(&general, branch).await.contains("excluded"));
     assert!(host.refused(&general, json!({ "action": "inspect", "linked": asks })).await.contains("no Linked Chat with that id"));
     host.release("four");
     timeout(Duration::from_secs(20), async {
@@ -315,8 +373,6 @@ pub async fn set_up(host: &Host, socket: &mut Socket, projects: &[&Path], enable
         control(socket, json!({ "type": "project.open", "path": project })).await;
         opened.push(next_control(socket, "project.opened").await["projectId"].as_str().unwrap().to_owned());
     }
-    let mut enable = enable;
-    if enable["projectId"] == true { enable["projectId"] = json!(opened[0]); }
     control(socket, enable).await;
     let thread = next_control(socket, "assistants.changed").await["assistants"][0]["threads"][0]["id"].clone();
     let chat = hold(socket, &thread).await;
@@ -437,14 +493,13 @@ async fn follow_ups_keep_to_the_verified_chat_and_reopen_it_only_with_a_grant() 
     init(&root, "stranger");
     let (tree, stranger) = (root.join("tree"), root.join("stranger"));
     let (mut socket, _) = host.connect("laptop").await;
-    let (projects, general) = set_up(&host, &mut socket, &[&repo, &tree], json!({ "type": "assistant.enable", "rig": "two", "projectId": true })).await;
+    let (projects, general) = set_up(&host, &mut socket, &[&repo, &tree], json!({ "type": "assistant.enable", "rig": "two" })).await;
     let follow_up = |id: &str, text: &str| json!({ "action": "follow_up", "linked": id, "text": text });
 
     let (moves, _) = host.start(&general, &projects[0], "moves").await;
     host.reached("moves").await;
     let there = host.linked(&moves, |linked| linked["checkout"] == json!(tree)).await;
     assert_eq!(there["path"], json!(repo));
-    assert!(host.refused(&general, task(&projects[1], "one")).await.contains("only start Linked Chats in its own target"));
     host.answered(&general, follow_up(&moves, "Go on.")).await;
     host.release("moves");
     host.reached("moves-2").await;
@@ -484,6 +539,6 @@ async fn follow_ups_keep_to_the_verified_chat_and_reopen_it_only_with_a_grant() 
     automations::fired(&host.server, &granted, "succeeded").await;
     host.reached("one-5").await;
     let received = host.received("one");
-    assert!(received.len() == 2 && received[1].contains("repo assistant · Automation") && received[1].ends_with("Water the ferns."), "{received:?}");
+    assert!(received.len() == 2 && received[1].contains("Home · Automation") && received[1].ends_with("Water the ferns."), "{received:?}");
     assert!(host.received("two").is_empty());
 }

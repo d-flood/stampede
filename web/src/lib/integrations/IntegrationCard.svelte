@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { nameOf, revisions } from '#lib/assistants.svelte.ts';
+	import { home } from '#lib/assistants.svelte.ts';
 	import { hostName } from '#lib/config.svelte.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { decide, inspect, interpreters, lacking, problem, run, type Action, type Address, type Interpreter, type Review, type Revision } from '#lib/integrations.svelte.ts';
@@ -21,7 +21,7 @@
 	import Plugs from '~icons/ph/plugs';
 
 	/** `pending` reviews the revision that waits for a decision; otherwise it shows the one in use. */
-	let { integrationId, name, pending = false, twin = false, onrun }: { integrationId: string; name: string; pending?: boolean; /** Whether its Assistant already uses another integration by this name. */ twin?: boolean; onrun(terminalId: string): void } = $props();
+	let { integrationId, name, pending = false, twin = false, onrun }: { integrationId: string; name: string; pending?: boolean; /** Whether Home already uses another integration by this name. */ twin?: boolean; onrun(terminalId: string): void } = $props();
 
 	const id = $props.id();
 
@@ -37,7 +37,6 @@
 	let running = $state(false);
 	let args = $state('');
 
-	const who = $derived(nameOf(review?.assistant));
 	const revision = $derived(pending ? review?.pending : review?.active);
 	const text = $derived(pending ? review?.pendingText : review?.activeText);
 	const program = $derived(pending ? review?.pendingProgram : review?.activeProgram);
@@ -70,12 +69,12 @@
 		return server.checking ? 'Checking' : lacking(server) ? 'Needs setup' : problem(server) ? 'Needs repair' : server.report ? 'Connected' : 'Not checked';
 	});
 	const lines = $derived(text?.trimEnd().split('\n').length ?? 0);
-	const changes = $derived(revisions('integrated'));
+	const changes = $derived(home()?.integrated);
 	const claims = $derived.by(() => {
 		if (!revision) return [];
 		const { source, version, dependencies, access, risks } = revision.claims;
 		return [
-			{ label: 'Written by', values: [source ?? (revision.origin.own ? who : 'The Chat')] },
+			{ label: 'Written by', values: [source ?? (revision.origin.own ? 'Home' : 'The Chat')] },
 			...(version ? [{ label: 'Version', values: [version] }] : []),
 			{ label: 'Needs', values: dependencies },
 			{ label: 'Uses', values: access },
@@ -138,19 +137,19 @@
 				{#if revision.kind === 'script'}
 					<InlineWarning>This is executable code. Approving doesn’t run it: it runs only when you press Run here, with your account’s full access to this Host.</InlineWarning>
 				{:else if remote}
-					<InlineWarning>Approving connects to {remote.host}, now and whenever {who} uses it. Whoever runs it sees what {who} sends, and can change what its tools do.{exposed ? ' Its address isn’t encrypted, so others on the network could read or alter that.' : ''} Its tools stay off until you turn each one on.</InlineWarning>
+					<InlineWarning>Approving connects to {remote.host}, now and whenever Home uses it. Whoever runs it sees what Home sends, and can change what its tools do.{exposed ? ' Its address isn’t encrypted, so others on the network could read or alter that.' : ''} Its tools stay off until you turn each one on.</InlineWarning>
 				{:else if revision.kind === 'server'}
-					<InlineWarning>Approving starts this program, now and whenever {who} uses it, with your account’s full access to this Host. Stampede won’t start it once {interpreter ? 'its code' : 'a file named below'} changes, but can’t check what it loads or downloads. Its tools stay off until you turn each one on.</InlineWarning>
+					<InlineWarning>Approving starts this program, now and whenever Home uses it, with your account’s full access to this Host. Stampede won’t start it once {interpreter ? 'its code' : 'a file named below'} changes, but can’t check what it loads or downloads. Its tools stay off until you turn each one on.</InlineWarning>
 				{:else}
-					<p>A skill is instructions, not a program. Once you approve it, {who} reads it when a task calls for it.</p>
+					<p>A skill is instructions, not a program. Once you approve it, Home reads it when a task calls for it.</p>
 				{/if}
-				{#if twin}<InlineWarning>{who} already uses something else called “{revision.name}”. This would be a second one, not a new version.</InlineWarning>{/if}
+				{#if twin}<InlineWarning>Home already uses something else called “{revision.name}”. This would be a second one, not a new version.</InlineWarning>{/if}
 			{/if}
 			<dl>
 				<dt>For</dt>
-				<dd>{who} on {hostName() ?? 'this Host'}</dd>
+				<dd>Home on {hostName() ?? 'this Host'}</dd>
 				<dt>From</dt>
-				<dd title={revision.origin.project}>“{revision.origin.title}” in {revision.origin.own ? who : revision.origin.project ? basename(revision.origin.project, hostInfo()) : 'the Drawer'}</dd>
+				<dd title={revision.origin.project}>“{revision.origin.title}” in {revision.origin.own ? 'Home' : revision.origin.project ? basename(revision.origin.project, hostInfo()) : 'the Drawer'}</dd>
 				<dt>Revision</dt>
 				<dd title="SHA-256 {revision.digest}">{revision.revision} · <code>{revision.digest.slice(0, 12)}</code></dd>
 				{#if remote}
@@ -177,7 +176,7 @@
 				{/if}
 			</dl>
 			{#if off.length}<p>After you change a Rig’s settings, a Thread on it needs a new Session.</p>{/if}
-			{#if !pending && review?.disabled}<p>{revision.kind === 'server' ? `${who} can’t use it, and Stampede won’t start or contact it` : revision.kind === 'skill' ? `${who} won’t read it` : 'It can’t be run'} until you turn it on again.</p>{/if}
+			{#if !pending && review?.disabled}<p>{revision.kind === 'server' ? 'Home can’t use it, and Stampede won’t start or contact it' : revision.kind === 'skill' ? 'Home won’t read it' : 'It can’t be run'} until you turn it on again.</p>{/if}
 			{#if !pending && review?.previous && !server?.checking}
 				{@const { previous } = review}
 				<InlineWarning>This update hasn’t worked yet. Revision {previous.revision} is kept, with your choices{previous.kind === 'server' && previous.credentials.length ? ' and secrets' : ''}, until it does.</InlineWarning>
@@ -207,7 +206,7 @@
 				{/if}
 			{/if}
 			{#if text === undefined}
-				<InlineWarning role="alert">Its stored file no longer matches what was {pending ? 'submitted' : 'approved'}, so it can’t be {pending ? 'approved' : 'used'}. Ask {who} for a new version{pending ? '' : ', or remove it'}.</InlineWarning>
+				<InlineWarning role="alert">Its stored file no longer matches what was {pending ? 'submitted' : 'approved'}, so it can’t be {pending ? 'approved' : 'used'}. Ask Home for a new version{pending ? '' : ', or remove it'}.</InlineWarning>
 			{/if}
 			{#if running}
 				<form onsubmit={launch}>
@@ -228,7 +227,7 @@
 					<Button variant="ghost" tone="danger" disabled={!!busy} onclick={() => settle('decline')}>Decline</Button>{/if}
 				</div>
 			{:else if removing}
-				<p>{revision.kind === 'skill' ? `${who} will stop using this skill` : revision.kind === 'server' ? `${who} will lose this server’s tools and your choices for them${secrets && !keepSecrets ? ', the secrets you entered for it are deleted from this Host' : ''}` : 'You won’t be able to run this script'}, and its text is deleted{review?.pending ? ', along with the update waiting for review' : ''}.{dependents.length ? ` ${dependents.length === 1 ? 'The Automation' : `The ${dependents.length} Automations`} above will stop.` : ''}</p>
+				<p>{revision.kind === 'skill' ? 'Home will stop using this skill' : revision.kind === 'server' ? `Home will lose this server’s tools and your choices for them${secrets && !keepSecrets ? ', the secrets you entered for it are deleted from this Host' : ''}` : 'You won’t be able to run this script'}, and its text is deleted{review?.pending ? ', along with the update waiting for review' : ''}.{dependents.length ? ` ${dependents.length === 1 ? 'The Automation' : `The ${dependents.length} Automations`} above will stop.` : ''}</p>
 				{#if secrets}
 					<div class="keep">
 						<label for="{id}-keep">Keep its secrets on this Host, to delete later</label>

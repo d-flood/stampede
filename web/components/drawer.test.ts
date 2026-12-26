@@ -1,4 +1,4 @@
-import { updateAssistants, type Thread } from '#lib/assistants.svelte.ts';
+import { chooseThread, updateAssistants, type Thread } from '#lib/assistants.svelte.ts';
 import { chatMarks } from '#lib/attention.ts';
 import { saveRig } from '#lib/config.svelte.ts';
 import type { Chat, Device, ServerMessage } from '#lib/device.svelte.ts';
@@ -15,7 +15,7 @@ test('an empty Drawer offers its Rigs, and a Terminal beside them or under Advan
 	await saveRig({ name: 'Codex', agent: 'codex', mode: 'default', disabled_tools: [] });
 	const send = vi.fn();
 	const chatView = createRawSnippet(() => ({ render: () => '<div></div>' }));
-	const view = await render(Drawer, { device: { send, listen: () => () => {} } as unknown as Device, chats: [], status: () => 'done', chatView, onclosechat: vi.fn(), onrigs: vi.fn(), labels: new Map(), ontarget: vi.fn() });
+	const view = await render(Drawer, { device: { send, listen: () => () => {} } as unknown as Device, chats: [], status: () => 'done', chatView, onclosechat: vi.fn(), onrigs: vi.fn() });
 	await view.component.toggle();
 	const drawer = view.getByRole('region', { name: 'Drawer' });
 	await expect.element(drawer.getByText('Chats and Terminals that belong to no Project, for quick one-offs.')).toBeVisible();
@@ -60,7 +60,7 @@ test('a done Chat Tab carries its Attention list mark only while it needs attent
 		context: null, tokens: null, queued: [], queueRevision: 0, todos: [], answeredQuestions: [], settings: {}
 	});
 	const chatView = createRawSnippet(() => ({ render: () => '<div></div>' }));
-	const view = await render(Drawer, { device: { send: vi.fn(), listen: () => () => {} } as unknown as Device, chats: [chat('a', 'Viewed'), chat('b', 'Finished'), chat('c', 'Broke')], status: () => 'done', marks: chatMarks([{ chatId: 'b', label: 'Claude', status: 'done' }, { chatId: 'c', label: 'Claude', status: 'done', failed: true }]), chatView, onclosechat: vi.fn(), onrigs: vi.fn(), labels: new Map(), ontarget: vi.fn() });
+	const view = await render(Drawer, { device: { send: vi.fn(), listen: () => () => {} } as unknown as Device, chats: [chat('a', 'Viewed'), chat('b', 'Finished'), chat('c', 'Broke')], status: () => 'done', marks: chatMarks([{ chatId: 'b', label: 'Claude', status: 'done' }, { chatId: 'c', label: 'Claude', status: 'done', failed: true }]), chatView, onclosechat: vi.fn(), onrigs: vi.fn() });
 	const tabs = view.getByRole('tablist', { name: 'Drawer Tabs', includeHidden: true });
 	await expect.element(tabs.getByRole('tab', { name: /^Viewed/, includeHidden: true }).getByTitle('done', { exact: true })).toBeInTheDocument();
 	await expect.element(tabs.getByRole('tab', { name: /^Finished/, includeHidden: true }).getByTitle('done, unseen', { exact: true })).toBeInTheDocument();
@@ -69,7 +69,7 @@ test('a done Chat Tab carries its Attention list mark only while it needs attent
 
 test('a Thread keeps its earlier messages through a closed Chat and a reviewed new Session', async () => {
 	const key = (sessionId: string) => ({ agent: 'claude-code' as const, store: 'home', sessionId });
-	const thread: Thread = { id: 'general', title: 'General', default: true, chatId: 'one', sessions: [{ key: key('first') }, { key: key('second'), began: 'clean' }] };
+	const thread: Thread = { id: 'garden', title: 'Garden', default: false, chatId: 'one', sessions: [{ key: key('first') }, { key: key('second'), began: 'clean' }] };
 	const chat: Chat = {
 		id: 'one', owner: { assistant: 'home' }, rig: 'Claude', agent: 'claude-code', status: 'working', created: 0, sessionStore: 'home', agentSession: 'second',
 		context: null, tokens: null, queued: [], queueRevision: 0, todos: [], answeredQuestions: [], settings: {}
@@ -77,6 +77,7 @@ test('a Thread keeps its earlier messages through a closed Chat and a reviewed n
 	vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json([{ name: 'Claude', agent: 'claude-code' }, { name: 'Codex', agent: 'codex' }]));
 	await saveRig({ name: 'Codex', agent: 'codex', mode: 'default', disabled_tools: [] });
 	updateAssistants([{ id: 'home', scope: 'home', defaultRig: 'Claude', revision: 1, threads: [thread] }]);
+	chooseThread('home', thread.id);
 	onTestFinished(() => updateAssistants([]));
 	const send = vi.fn();
 	const listeners = new Set<Parameters<Device['listen']>[0]>();
@@ -84,7 +85,7 @@ test('a Thread keeps its earlier messages through a closed Chat and a reviewed n
 	const device = { connection: 'connected', send, listen: (listener: Parameters<Device['listen']>[0]) => (listeners.add(listener), () => listeners.delete(listener)) } as unknown as Device;
 	const onclosechat = vi.fn();
 	const chatView = createRawSnippet(() => ({ render: () => '<div></div>' }));
-	const view = await render(Drawer, { device, chats: [], threadChats: [chat], status: () => 'working', chatView, onclosechat, onrigs: vi.fn(), labels: new Map(), ontarget: vi.fn() });
+	const view = await render(Drawer, { device, chats: [], threadChats: [chat], status: () => 'working', chatView, onclosechat, onrigs: vi.fn() });
 	await view.component.toggle('home');
 	await view.component.toggle('home');
 	expect(send).not.toHaveBeenCalled();
@@ -94,12 +95,12 @@ test('a Thread keeps its earlier messages through a closed Chat and a reviewed n
 	expect(onclosechat).toHaveBeenCalledWith(chat);
 
 	await view.rerender({ threadChats: [] });
-	expect(send).toHaveBeenLastCalledWith({ type: 'thread.open', threadId: 'general' });
+	expect(send).toHaveBeenLastCalledWith({ type: 'thread.open', threadId: 'garden' });
 	hear({ type: 'assistant.error', assistantId: 'home', error: 'That Session can’t resume.' });
 	const drawer = view.getByRole('region', { name: 'Drawer' });
 	await expect.element(drawer.getByRole('alert')).toHaveTextContent('That Session can’t resume.');
-	const reply = (sessionId: string, before: number | null, start: number, texts: string[]) => hear({ type: 'thread.earlier', threadId: 'general', key: key(sessionId), before, start, items: texts.map((text) => ({ kind: 'text', text, phase: 'final', streaming: false })), answered: [] });
-	const asked = (sessionId: string, before?: number) => expect.poll(() => send.mock.lastCall).toEqual([{ type: 'thread.earlier', threadId: 'general', key: key(sessionId), before }]);
+	const reply = (sessionId: string, before: number | null, start: number, texts: string[]) => hear({ type: 'thread.earlier', threadId: 'garden', key: key(sessionId), before, start, items: texts.map((text) => ({ kind: 'text', text, phase: 'final', streaming: false })), answered: [] });
+	const asked = (sessionId: string, before?: number) => expect.poll(() => send.mock.lastCall).toEqual([{ type: 'thread.earlier', threadId: 'garden', key: key(sessionId), before }]);
 	await asked('second');
 	reply('second', null, 1, ['Fourth']);
 	await asked('second', 1);
@@ -125,8 +126,8 @@ test('a Thread keeps its earlier messages through a closed Chat and a reviewed n
 	await dialog.getByRole('combobox', { name: 'Rig' }).selectOptions('Codex');
 	await dialog.getByRole('textbox', { name: 'Handoff' }).fill('Only this.');
 	await start.click();
-	expect(send).toHaveBeenLastCalledWith({ type: 'thread.renew', threadId: 'general', chatId: 'one', rig: 'Codex', handoff: 'Only this.' });
-	hear({ type: 'thread.renew.error', threadId: 'general', error: 'Codex isn’t signed in.' });
+	expect(send).toHaveBeenLastCalledWith({ type: 'thread.renew', threadId: 'garden', chatId: 'one', rig: 'Codex', handoff: 'Only this.' });
+	hear({ type: 'thread.renew.error', threadId: 'garden', error: 'Codex isn’t signed in.' });
 	await expect.element(dialog.getByRole('alert')).toHaveTextContent('Codex isn’t signed in.');
 	await expect.element(dialog.getByRole('textbox', { name: 'Handoff' })).toHaveValue('Only this.');
 
@@ -153,10 +154,12 @@ test('a Thread keeps its earlier messages through a closed Chat and a reviewed n
 	view.component.newThread();
 	const naming = page.getByRole('dialog', { name: 'New Thread' });
 	await naming.getByRole('textbox', { name: 'Name' }).fill('Surprise');
+	await expect.element(naming.getByRole('combobox', { name: 'Rig' })).toHaveValue('Claude');
+	await naming.getByRole('combobox', { name: 'Rig' }).selectOptions('Codex');
 	await naming.getByRole('switch', { name: 'Temporary' }).click();
 	await expect.element(naming.getByText('The Agent still keeps its own record of the conversation, and so does your History.')).toBeVisible();
 	await naming.getByRole('button', { name: 'Create' }).click();
-	expect(send).toHaveBeenLastCalledWith({ type: 'thread.create', assistantId: 'home', title: 'Surprise', temporary: true });
+	expect(send).toHaveBeenLastCalledWith({ type: 'thread.create', assistantId: 'home', title: 'Surprise', rig: 'Codex', temporary: true });
 	await expect.element(naming.getByRole('button', { name: 'Create' })).toBeDisabled();
 });
 
@@ -176,11 +179,12 @@ test('removing a Thread carries out only the preview the user last saw', async (
 	updateAssistants([{ id: 'home', scope: 'home', defaultRig: 'Claude', revision: 1, threads: [{ id: 'general', title: 'General', default: true, sessions: [] }, { id: 'trip', title: 'Trip', default: false, sessions: [] }] }]);
 	onTestFinished(() => updateAssistants([]));
 	const chatView = createRawSnippet(() => ({ render: () => '<div></div>' }));
-	const view = await render(Drawer, { device: { send: vi.fn(), listen: () => () => {} } as unknown as Device, chats: [], status: () => 'done', chatView, onclosechat: vi.fn(), onrigs: vi.fn(), labels: new Map(), ontarget: vi.fn() });
+	const view = await render(Drawer, { device: { send: vi.fn(), listen: () => () => {} } as unknown as Device, chats: [], status: () => 'done', chatView, onclosechat: vi.fn(), onrigs: vi.fn() });
 	await view.component.toggle('home');
 	const remove = async (thread: string) => {
 		await view.getByRole('tab', { name: thread }).click({ button: 'right' });
-		await expect.element(page.getByRole('menuitem', { name: 'New Session…' })).toBeVisible();
+		await expect.element(page.getByRole('menuitem', { name: thread === 'General' ? 'Default Rig…' : 'New Session…' })).toBeVisible();
+		if (thread === 'General') await expect.element(page.getByRole('menuitem', { name: 'New Session…' })).not.toBeInTheDocument();
 		return page.getByRole('menuitem', { name: 'Remove Thread…' });
 	};
 	await expect.element(await remove('General')).not.toBeInTheDocument();

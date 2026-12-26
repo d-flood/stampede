@@ -1,4 +1,4 @@
-//! The one message a Thread's Agent gets once the Linked Chats the user wants summarized together have all settled.
+//! The one message a Chat gets once the Linked Chats the user wants summarized together have all settled.
 
 use std::{io, sync::Arc};
 
@@ -6,7 +6,7 @@ use axum::{extract::{Path as Param, State as Extract}, http::StatusCode};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
-use super::{Assistant, Assistants, Thread, directions::{Direction, Progress, reaches}, linked::{Linked, State}, new_id, now, scope::{self, Scope}};
+use super::{Assistants, coordination::{Director, Group}, directions::{Direction, Progress, reaches}, linked::{LIMIT, Linked, State}, new_id, now, scope::Scope};
 use crate::{AppState, chats::Status, files::{self, Failure}, templates};
 
 const UNCERTAIN: &str = "Stampede restarted while asking for this summary and won’t ask twice. Check whether it arrived.";
@@ -33,7 +33,7 @@ pub struct Summary {
 
 pub(super) fn of(db: &Connection, thread: &str) -> rusqlite::Result<Vec<Summary>> {
     let mut members = db.prepare_cached("SELECT linked FROM summarized WHERE summary = ? ORDER BY position")?;
-    db.prepare_cached("SELECT id, request, state = 'uncertain', problem FROM summaries WHERE thread = ? AND state IN ('waiting', 'sending', 'uncertain') ORDER BY rowid")?.query_map([thread], |row| {
+    db.prepare_cached("SELECT id, request, state = 'uncertain', problem FROM summaries WHERE COALESCE(thread, starter) = ? AND state IN ('waiting', 'sending', 'uncertain') ORDER BY rowid")?.query_map([thread], |row| {
         let id: String = row.get(0)?;
         let linked = members.query_map([&id], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(Summary { id, request: row.get(1)?, linked, uncertain: row.get(2)?, problem: row.get(3)? })
@@ -75,14 +75,14 @@ impl Assistants {
 
     /// Records which Linked Chats to summarize once they have settled, unless they all have, and says how each of those did.
     pub(super) async fn summarize(self: &Arc<Self>, scope: &Scope, linked: Vec<Linked>, request: String) -> Result<Option<Vec<String>>, String> {
-        let (thread, revision) = scope.asker().ok_or(scope::UNHELD)?;
+        let origin = scope.origin()?;
         let settled: Option<Vec<_>> = linked.iter().map(|linked| Some(format!("{} · linked {} · {}", linked.title, linked.id, self.settled(Some(scope), linked)?.how))).collect();
         if settled.is_some() { return Ok(settled); }
-        let thread = thread.to_owned();
         let recorded = self.write(move |db| {
-            if !scope::unchanged(db, &thread, revision)? { return Ok(false); }
+            if !origin.stands(db)? { return Ok(false); }
+            let (thread, starter) = origin.keys();
             let id = new_id();
-            db.execute("INSERT INTO summaries(id, thread, request, state, created) VALUES (?, ?, ?, 'waiting', ?)", params![id, thread, request, now()])?;
+            db.execute("INSERT INTO summaries(id, thread, starter, request, state, created) VALUES (?, ?, ?, ?, 'waiting', ?)", params![id, thread, starter, request, now()])?;
             for (position, linked) in linked.iter().enumerate() {
                 db.execute("INSERT OR IGNORE INTO summarized(summary, linked, position) VALUES (?, ?, ?)", params![id, linked.id, position as i64])?;
             }
@@ -93,27 +93,29 @@ impl Assistants {
         Ok(None)
     }
 
-    /// Asks each Thread's Agent for the summaries whose Linked Chats have all settled.
-    pub(super) async fn conclude_summaries(self: &Arc<Self>, assistant: &Assistant) -> io::Result<()> {
-        for thread in &assistant.threads {
+    /// Requests a summary once all its Linked Chats have settled.
+    pub(super) async fn conclude_summaries(self: &Arc<Self>, groups: &[Group<'_>]) -> io::Result<()> {
+        for thread in groups {
             let Some((summary, group)) = thread.summaries.iter().filter(|summary| !summary.uncertain).find_map(|summary| {
-                let group: Vec<_> = assistant.threads.iter().flat_map(|thread| &thread.linked).filter(|linked| summary.linked.contains(&linked.id)).collect();
+                let group: Vec<_> = groups.iter().flat_map(|group| group.linked).filter(|linked| summary.linked.contains(&linked.id)).collect();
                 group.iter().all(|linked| self.settled(None, linked).is_some()).then_some((summary, group))
             }) else { continue };
-            let Ok(scope) = self.whole(assistant).await else { continue };
+            if let Director::Chat(starter) = thread.director && starter.id != starter.tree
+                && groups.iter().flat_map(|group| group.linked).filter(|linked| self.occupies(linked)).count() >= LIMIT { continue; }
+            let Ok(scope) = thread.director.scope(self).await else { continue };
             let settled: Option<Vec<_>> = group.into_iter().map(|linked| Some((linked, self.settled(Some(&scope), linked)?))).collect();
             if let Some(settled) = settled { self.ask_summary(thread, summary, &settled).await?; }
         }
         Ok(())
     }
 
-    async fn ask_summary(self: &Arc<Self>, thread: &Thread, summary: &Summary, settled: &[(&Linked, Settled)]) -> io::Result<()> {
-        let Some(chat) = thread.chat_id.as_ref().and_then(|id| self.chats.session_chat(id)).filter(|chat| !chat.closing) else { return Ok(()) };
+    async fn ask_summary(self: &Arc<Self>, thread: &Group<'_>, summary: &Summary, settled: &[(&Linked, Settled)]) -> io::Result<()> {
+        let Some(chat) = thread.chat.and_then(|id| self.chats.session_chat(id)).filter(|chat| !chat.closing) else { return Ok(()) };
         if chat.dormant {
             if summary.problem.is_none() && !self.chats.running(&chat.id) { self.rouse_thread(chat.id, summary.id.clone()); }
             return Ok(());
         }
-        if !self.chats.takes_turn(&chat.id) || self.steady(thread).is_err() { return Ok(()); }
+        if !self.chats.takes_turn(&chat.id) { return Ok(()); }
         let mut lines: Vec<_> = settled.iter().map(|(linked, settled)| format!("- {} · linked {} · {}", linked.title, linked.id, settled.how)).collect();
         let left = summary.linked.len() - settled.len();
         if left > 0 { lines.push(format!("- {left} more, whose Thread the user removed, so you can't look at them")); }

@@ -3,12 +3,12 @@
 
 use std::{collections::HashMap, fmt, io, sync::Arc};
 
-use axum::{Json, extract::{Path as Param, Query, State}, http::{StatusCode, header}, response::IntoResponse};
+use axum::{Json, extract::{Path as Param, State}, http::{StatusCode, header}, response::IntoResponse};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Assistants, Began, TEMPORARY, Thread, briefing, identity::{self, Document, Role}, integrations::{Whose, deceptive, keeper}, is_id, learning, meaning::{self, Reason}, new_id, now, recall::{self, Given}, scope::{self, Scope, Source}};
+use super::{Assistants, Began, TEMPORARY, Thread, briefing, identity::{self, Document, Role}, integrations::{deceptive, home}, is_id, learning, meaning::{self, Reason}, new_id, now, recall::{self, Given}, scope::{self, Scope, Source}};
 use crate::{AppState, chats::{self, Chat, Item, sessions::Known, tool_reply}, files::{self, Failure}, holder::Owner};
 
 pub const TOOL: &str = "home_memory";
@@ -32,7 +32,7 @@ const FORGOTTEN: &str = "The user had Home forget or undo what it kept from that
 const SUPERSEDED: &str = "The user has since corrected what Home kept from that message, so nothing more is kept from it. What you know now comes first.";
 const KEPT: &str = "The user told you that or confirmed it, so you can't replace it with something you picked up. Ask them, and use `remember` if they agree.";
 const UNSAID: &str = "The user didn't write that in this conversation. Give their exact words as `quote`, not something they quoted or another source.";
-const HOLDS_EXCLUDED: &str = "This Session read a Project the user has since excluded, so nothing from it is kept. The user can start a new Session in this Thread first.";
+const HOLDS_EXCLUDED: &str = "This Session read a Project the user has since excluded, so nothing from it is kept.";
 
 pub(super) const TABLES: &str = "
     ALTER TABLE assistants ADD COLUMN taught INTEGER NOT NULL DEFAULT 0;
@@ -404,6 +404,7 @@ pub(super) fn correct(db: &Transaction, assistant: &str, id: &str, revision: i64
     if fact.content == content && origin <= fact.origin { return Ok(revision); }
     if facts(db, assistant)?.iter().any(|other| other.id != id && other.says(content)) { return refuse(TWIN); }
     let next = advance(db, &fact)?;
+    if fact.content != content { invalidate(db, assistant, id)?; }
     db.execute("UPDATE fact_contents SET superseded = ? WHERE fact = ? AND superseded IS NULL", params![now(), id])?;
     write(db, id, next, content, &fact.category, fact.importance, origin)?;
     witness(db, id, next, evidence)?;
@@ -426,8 +427,17 @@ fn confirm(db: &Transaction, assistant: &str, id: &str, revision: i64) -> rusqli
     Ok(())
 }
 
+// Consolidation can learn from a Session after its summary has already circulated.
+fn invalidate(db: &Transaction, assistant: &str, fact: &str) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM continuity AS c WHERE c.thread IN (SELECT id FROM threads WHERE assistant = ?1)
+        AND (c.created >= (SELECT created FROM facts WHERE id = ?2)
+            OR EXISTS (SELECT 1 FROM fact_evidence e WHERE e.fact = ?2 AND e.thread = c.thread AND e.epoch <= c.epoch))",
+        params![assistant, fact]).map(|_| ())
+}
+
 /// Keeps the evidence of a fact, from `revision` on, out of anything learned later.
 fn suppress(db: &Transaction, assistant: &str, id: &str, revision: i64, automatic_only: bool) -> rusqlite::Result<()> {
+    invalidate(db, assistant, id)?;
     db.execute("INSERT INTO forgotten_evidence(assistant, source, message, created, automatic_only)
         SELECT ?, source, message, ?, ? FROM fact_evidence WHERE fact = ? AND revision >= ?
         ON CONFLICT DO UPDATE SET automatic_only = MIN(automatic_only, excluded.automatic_only)", params![assistant, now(), automatic_only, id, revision])?;
@@ -587,7 +597,7 @@ pub fn tool() -> Value {
                 "basis": { "type": "string", "enum": ["stated", "inferred"], "description": "For `learn`: `stated` if the user said exactly that of themselves or their work, `inferred` if you worked it out." },
                 "quote": text("For `learn`: the user's exact words it rests on, from a message they typed in this conversation."),
                 "query": text("For `search`: words to look for."),
-                "in": { "type": "string", "enum": ["memories", "threads", "projects"], "description": "For `search`: `memories`, unless given, or the messages of your earlier Threads, or from Home what the assistants of Projects know." },
+                "in": { "type": "string", "enum": ["memories", "threads", "summaries"], "description": "For `search`: `memories` by default, `threads` for earlier messages or `summaries` for General’s saved summaries." },
                 "importance": { "type": "integer", "minimum": 1, "maximum": 3, "description": "For `remember` and `learn`: 3 if it matters in most conversations, 1 if it rarely does. Otherwise leave it out." },
                 "project": text("For `remember` and `learn`: the id from `home_projects` of the one Project the fact is about."),
                 "memory": text("The id to act on. With `remember` or `learn`, corrects that memory."),
@@ -631,7 +641,7 @@ enum Place {
     #[default]
     Memories,
     Threads,
-    Projects,
+    Summaries,
 }
 
 pub async fn call(state: &AppState, chat: Chat, arguments: Value) -> Value {
@@ -712,27 +722,13 @@ async fn answer(state: &AppState, chat: Chat, ask: Ask) -> Result<Value, String>
             let listed: Vec<_> = found.iter().skip(offset).take(recall::PAGE).map(|(fact, _)| Given::of(fact)).collect();
             Ok(tool_reply(json!({ "more": found.len().saturating_sub(offset + listed.len()), "memories": listed }), false))
         }
+        Ask::Search { query, place: Place::Summaries, offset } => {
+            let scope = Scope::of(&state.automations.conversations, &chat).await?;
+            recall::summaries(state, &scope, &home.id, &query, offset).await.map(|text| tool_reply(text, false))
+        }
         Ask::Search { query, place: Place::Threads, offset } => {
             let scope = Scope::of(&state.automations.conversations, &chat).await?;
             recall::threads(state, &scope, &home.id, chat.session_key(), &query, offset).await.map(|text| tool_reply(text, false))
-        }
-        Ask::Search { place: Place::Projects, .. } if !home.is_home() => Err("Only Home can look at what other assistants know.".to_owned()),
-        Ask::Search { query, place: Place::Projects, offset } => {
-            let scope = Scope::of(&state.automations.conversations, &chat).await?;
-            let mut known = Vec::new();
-            for (other, family, path) in assistants.list().iter().filter_map(|other| Some((other, other.family()?, other.project.as_ref()?))) {
-                let (mut kin, _) = state.sessions.kin(family).await.map_err(broken)?;
-                kin.push(Known { id: crate::projects::id(path), path: path.clone(), parent: None });
-                if kin.iter().any(|project| home.excludes(project)) { continue; }
-                let facts = facts(&assistants.db.lock().unwrap(), &other.id).map_err(|error| error.to_string())?;
-                known.extend(facts.into_iter().filter(|fact| !fact.withheld).map(|fact| (fact, crate::projects::id(path), path.clone())));
-            }
-            let found = recall::ranked(&known.iter().map(|(fact, ..)| fact).collect::<Vec<_>>(), &query, &HashMap::new()).map_err(|error| error.to_string())?;
-            let page: Vec<_> = found.iter().skip(offset).take(recall::PAGE).filter_map(|(fact, _)| known.iter().find(|(known, ..)| known.id == fact.id)).collect();
-            let supplied = scope::Supplied { material: page.iter().map(|(_, project, path)| (project.clone(), path.into())).collect(), ..Default::default() };
-            let listed: Vec<_> = page.iter().map(|(fact, _, path)| json!({ "project": path, "text": fact.content, "guess": fact.origin == Origin::Inferred, "since": briefing::local(fact.updated_at) })).collect();
-            if !assistants.supply(&scope, supplied).await.map_err(broken)? { return Err(super::home::CHANGED.to_owned()); }
-            Ok(tool_reply(json!({ "more": found.len().saturating_sub(offset + listed.len()), "memories": listed }), false))
         }
         Ask::Undo { memory, revision } => {
             assistants.teach(&home.id, move |db, assistant| undo(db, assistant, &memory, revision)).await.map_err(broken)??;
@@ -780,8 +776,8 @@ async fn viewed(state: AppState, home: String) -> Result<View, Failure> {
     tokio::task::spawn_blocking(move || state.assistants.view(&home)).await.map_err(io::Error::other).flatten().map_err(files::failure)
 }
 
-pub async fn inspect(State(state): State<AppState>, Query(whose): Query<Whose>) -> Result<Json<View>, Failure> {
-    let home = whose.find(&state)?;
+pub async fn inspect(State(state): State<AppState>) -> Result<Json<View>, Failure> {
+    let home = home(&state)?;
     state.assistants.look_at_meaning();
     viewed(state, home).await.map(Json)
 }
@@ -796,7 +792,7 @@ pub struct Standing {
 }
 
 pub async fn find(State(state): State<AppState>, Param(id): Param<String>) -> Result<Json<Standing>, Failure> {
-    let home = keeper(&state, "facts", &id)?;
+    let home = home(&state)?;
     let broken = |error| files::failure(io::Error::other(error));
     let db = state.assistants.db.lock().unwrap();
     let status = db.query_row("SELECT status FROM facts WHERE assistant = ? AND id = ?", params![home, id], |row| row.get(0)).optional().map_err(broken)?;
@@ -818,7 +814,7 @@ pub enum Action {
 }
 
 pub async fn act(State(state): State<AppState>, Param(id): Param<String>, Json(action): Json<Action>) -> Result<StatusCode, Failure> {
-    let home = keeper(&state, "facts", &id)?;
+    let home = home(&state)?;
     settled(state.assistants.teach(&home, move |db, assistant| match action {
         Action::Correct { revision, content } => correct(db, assistant, &id, revision, &check(&content)?, Origin::Explicit, None).map(|_| ()),
         Action::Confirm { revision } => confirm(db, assistant, &id, revision),
@@ -839,8 +835,8 @@ pub struct Decision {
     adopt: bool,
 }
 
-pub async fn reconcile(State(state): State<AppState>, Query(whose): Query<Whose>, Json(decision): Json<Decision>) -> Result<StatusCode, Failure> {
-    let home = whose.find(&state)?;
+pub async fn reconcile(State(state): State<AppState>, Json(decision): Json<Decision>) -> Result<StatusCode, Failure> {
+    let home = home(&state)?;
     let dir = state.assistants.identity_dir(&home);
     settled(state.assistants.teach(&home, move |db, assistant| {
         let known = facts(db, assistant)?;
@@ -867,12 +863,10 @@ pub async fn reconcile(State(state): State<AppState>, Query(whose): Query<Whose>
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn export(State(state): State<AppState>, Query(whose): Query<Whose>) -> Result<impl IntoResponse, Failure> {
-    let home = whose.find(&state)?;
-    let project = state.assistants.list().iter().find(|assistant| assistant.id == home).and_then(|assistant| assistant.project.clone());
-    let name = project.as_deref().map_or("Home", briefing::name).to_owned();
+pub async fn export(State(state): State<AppState>) -> Result<impl IntoResponse, Failure> {
+    let home = home(&state)?;
     let view = viewed(state, home).await?;
-    let mut text = format!("# {name}\n\nExported {}.\n", briefing::local(now()));
+    let mut text = format!("# Home\n\nExported {}.\n", briefing::local(now()));
     for document in &view.documents {
         text.push_str(&format!("\n## {} ({})\n\n{}\n", document.role.title(), document.role.file(), if document.content.is_empty() { "Nothing yet." } else { &document.content }));
     }

@@ -19,7 +19,7 @@ const first: Revision = {
 	createdAt: 0
 };
 const second: Revision = { ...first, revision: 2, digest: '2'.repeat(64) };
-const proposal: Review = { id: 'tend', assistant: 'home', status: 'proposed', revision: 1, pending: first, pendingText: 'echo "<i>one</i>"\n', pendingProgram: '/bin/sh', activeProgram: '/bin/sh', updatedAt: 0 };
+const proposal: Review = { id: 'tend', status: 'proposed', revision: 1, pending: first, pendingText: 'echo "<i>one</i>"\n', pendingProgram: '/bin/sh', activeProgram: '/bin/sh', updatedAt: 0 };
 
 /** Serves `current` as the Host would, and tells the page it changed. */
 function host(current: Review) {
@@ -89,7 +89,7 @@ test('a server is approved by its address, and each tool by the definition on sc
 	const lamp: Revision = { ...first, kind: 'server', interpreter: undefined, credentials: [], name: 'Lamp', description: 'Lights the desk.' };
 	const text = JSON.stringify({ transport: 'http', url: 'http://lamp.example/mcp' });
 	const glow = { name: 'glow', description: 'Lights the lamp.', readOnly: false, digest: 'a', enabled: false, offered: true, changed: false };
-	const { sent, change } = host({ id: 'lamp', assistant: 'home', status: 'proposed', revision: 1, pending: lamp, pendingText: text, updatedAt: 0 });
+	const { sent, change } = host({ id: 'lamp', status: 'proposed', revision: 1, pending: lamp, pendingText: text, updatedAt: 0 });
 	const view = await render(Integrations, { onrun: vi.fn() });
 	await expect.element(view.getByText(/Approving connects to lamp\.example.*isn’t encrypted/)).toBeVisible();
 	await expect.element(view.getByText('http://lamp.example/mcp', { exact: true }).first()).toBeVisible();
@@ -98,7 +98,7 @@ test('a server is approved by its address, and each tool by the definition on sc
 	const step = { state: 'passed' } as const;
 	const settled = { checking: false, runtimes: [], credentials: [], storage: { place: 'login keyring' } };
 	const report = { installation: step, connection: step, authentication: step, discovery: step };
-	const approved: Review = { id: 'lamp', assistant: 'home', status: 'installed', revision: 1, active: lamp, activeText: text, updatedAt: 0, rigs: [{ name: 'Claude', supported: true }, { name: 'Limited', supported: false }] };
+	const approved: Review = { id: 'lamp', status: 'installed', revision: 1, active: lamp, activeText: text, updatedAt: 0, rigs: [{ name: 'Claude', supported: true }, { name: 'Limited', supported: false }] };
 	change({ ...approved, server: { ...settled, report, tools: [glow] } });
 	await expect.element(view.getByText('Off in the settings of Limited')).toBeVisible();
 	await view.getByRole('switch', { name: 'glow' }).click();
@@ -137,7 +137,7 @@ test('a phone reviews a missing program and hands over a secret, which stays now
 	const missing: Runtime = { program: 'uv', needs: '>=0.9', standing: 'missing', attempts: 1, setup: { kind: 'script', interpreter: 'sh', content: 'echo "<i>get uv</i>"\n', folder: '/data/runtime', digest: 'a' } };
 	const report = { installation: { state: 'blocked', detail: 'Its setup was started, but this Host doesn\'t have uv.' }, connection: { state: 'pending' }, authentication: { state: 'pending' }, discovery: { state: 'pending' } } as const;
 	const waiting = { checking: false, report, tools: [], runtimes: [missing], credentials: [{ name: 'Authorization' }], storage: { place: 'login keyring', problem: 'This Host has no login keyring. Set one up.' } };
-	const review: Review = { id: 'gauge', assistant: 'home', status: 'installed', revision: 1, active: gauge, activeText: JSON.stringify({ transport: 'http', url: 'http://gauge.example/mcp' }), updatedAt: 0, server: waiting };
+	const review: Review = { id: 'gauge', status: 'installed', revision: 1, active: gauge, activeText: JSON.stringify({ transport: 'http', url: 'http://gauge.example/mcp' }), updatedAt: 0, server: waiting };
 	const { sent, change, answers } = host(review);
 	const onrun = vi.fn();
 	const view = await render(Integrations, { onrun });
@@ -172,7 +172,7 @@ test('a Chat only points to Home, where the decision is made', async () => {
 	onTestFinished(() => void Object.assign(integrationsView, { open: false, id: undefined }));
 	const view = await render(IntegrationItem, { integrationId: 'tend', name: 'Tend' });
 	await view.getByRole('button', { name: 'Review at Home' }).click();
-	expect({ ...integrationsView }).toEqual({ open: true, id: 'tend', assistant: 'home' });
+	expect({ ...integrationsView }).toEqual({ open: true, id: 'tend' });
 	expect(sent).toEqual([]);
 	expect(view.container.textContent).not.toContain('one');
 	change({ ...proposal, status: 'declined', pending: undefined, pendingText: undefined });

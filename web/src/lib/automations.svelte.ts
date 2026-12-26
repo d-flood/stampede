@@ -1,4 +1,4 @@
-import { assistantOfThread, nameOf } from '#lib/assistants.svelte.ts';
+import { assistantOfThread } from '#lib/assistants.svelte.ts';
 import type { SessionKey } from '#lib/device.svelte.ts';
 import { json, RequestError } from '#lib/files.svelte.ts';
 
@@ -40,7 +40,7 @@ export type Logic = { kind: 'logic'; name: string; code: string; inputs: string[
 /** A program of the Host's that runs outside the limits of Logic. */
 export type HostProgram = Pinned & { kind: 'program'; arguments: string[]; /** Those its arguments name. */ files: Pinned[]; /** Other programs it needs, by name. */ requires: Record<string, Pinned>; project?: { id: string; path: string } };
 /** A report a new Chat writes on what changed, reading only what its Assistant may, or only `project`. */
-export type Analysis = { kind: 'analysis'; thread?: string; name: string; instructions: string; /** Absent for the one its Assistant starts Threads on. */ rig?: string; project?: { id: string; path: string } };
+export type Analysis = { kind: 'analysis'; name: string; instructions: string; /** Absent for the one its Assistant starts Threads on. */ rig?: string; project?: { id: string; path: string } };
 /** A message an Agent answers. */
 export type Prompt = { kind: 'prompt'; to: Target; text: string; /** Whether it may start that Agent when it isn't running. */ reopen?: boolean };
 export type Step = { kind: 'notify'; message: string } | Call | Logic | HostProgram | Analysis | Prompt;
@@ -190,12 +190,11 @@ export async function reports(chatId: string): Promise<Report[]> {
 }
 
 /** What the Assistant a Thread belongs to goes by. */
-export const keeperOf = (threadId: string) => nameOf(assistantOfThread(threadId)?.id);
 
 export function placeName({ kind, id, title }: Target): string {
 	if (kind === 'linked') return `the Linked Chat “${title}”`;
 	if (kind === 'chat') return `the Chat “${title}”`;
-	return assistantOfThread(id) ? `${keeperOf(id)}’s Thread “${title}”` : `the Thread “${title}”`;
+	return assistantOfThread(id) ? `Home’s Thread “${title}”` : `the Thread “${title}”`;
 }
 
 export async function pauseAll(paused: boolean): Promise<void> {

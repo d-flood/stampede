@@ -2,11 +2,11 @@
 
 use std::{collections::HashMap, fs, io::{self, Read, Write}, path::{Path, PathBuf}, sync::Arc};
 
-use axum::{Json, extract::{Path as Param, Query, State}, http::StatusCode};
+use axum::{Json, extract::{Path as Param, State}, http::StatusCode};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Assistants, integrations::{Whose, deceptive, keeper}, meaning::{self, Reason}, memory::{self, Evidence, Fact, refuse, settled}, new_id, now, private_dir, recall::{self, Recollection}, scope, target};
+use super::{Assistants, integrations::{deceptive, home}, meaning::{self, Reason}, memory::{self, Evidence, Fact, refuse, settled}, new_id, now, private_dir, recall::{self, Recollection}, scope};
 use crate::{AppState, chats::{self, Chat}, files::{self, Failure}, holder::Owner, templates};
 
 pub const MEMORY: &str = "MEMORY.md";
@@ -283,15 +283,6 @@ struct Lesson {
     core: Vec<Known>,
     /// Whether `home_memory` can list more.
     more: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    target: Option<Aim>,
-}
-
-/// The checkout a Thread of a Project's assistant works in.
-#[derive(Serialize)]
-struct Aim {
-    project: String,
-    path: String,
 }
 
 #[derive(Serialize)]
@@ -301,10 +292,9 @@ struct Known {
     text: String,
 }
 
-fn lesson(db: &Connection, assistant: &str, facts: &[Fact], target: Option<Aim>) -> rusqlite::Result<Lesson> {
+fn lesson(db: &Connection, assistant: &str, facts: &[Fact]) -> rusqlite::Result<Lesson> {
     let text = |role| approved(db, assistant, role).map(|(content, _)| content);
     Ok(Lesson {
-        target,
         soul: text(Role::Soul)?, user: text(Role::User)?, agents: text(Role::Agents)?, more: facts.iter().any(|fact| !fact.withheld && !fact.core),
         core: facts.iter().filter(|fact| fact.core).map(|fact| Known { memory: fact.id.clone(), revision: fact.revision, text: fact.content.clone() }).collect(),
     })
@@ -317,8 +307,6 @@ struct Outline {
     soul: String,
     #[serde(rename = "AGENTS.md", skip_serializing_if = "String::is_empty")]
     agents: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    target: Option<Aim>,
 }
 
 /// Follows `prompt` with what the user approved for the Assistant whose Thread this Chat holds, unless its Session was already given exactly that,
@@ -329,30 +317,34 @@ pub fn taught(data_dir: &Path, chat: &mut Chat, prompt: &str) -> Option<String> 
     let command = prompt.strip_prefix('/').and_then(|rest| rest.split_whitespace().next()).is_some_and(|name| !name.contains('/'));
     if chat.parent.is_some() || command { return None; }
     let mut given = chat.recalled.clone();
+    let mut summary = None;
     let mut read = || -> rusqlite::Result<Option<(String, bool, Recollection)>> {
         let db = Connection::open_with_flags(data_dir.join(super::DIR).join("assistants.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(std::time::Duration::from_secs(1))?;
-        let held = db.query_row("SELECT temporary, target_project FROM threads WHERE chat = ? AND assistant = ?", [&chat.id, assistant], |row| Ok((row.get(0)?, target::stored(row, 1)?))).optional()?;
-        let Some((temporary, proof)) = held else { return Ok(None) };
-        let target = proof.map(|proof| Aim { project: proof.id(), path: proof.path.to_string_lossy().into_owned() });
-        let aimed = target.is_some();
+        let held = db.query_row("SELECT temporary FROM threads WHERE chat = ? AND assistant = ?", [&chat.id, assistant], |row| row.get(0)).optional()?;
+        let Some(temporary) = held else { return Ok(None) };
         if temporary {
-            let outline = Outline { soul: approved(&db, assistant, Role::Soul)?.0, agents: approved(&db, assistant, Role::Agents)?.0, target };
-            return Ok(Some((templates::temporary(aimed, &serde_json::to_string(&outline).expect("serialize an outline")), false, Recollection::default())));
+            let outline = Outline { soul: approved(&db, assistant, Role::Soul)?.0, agents: approved(&db, assistant, Role::Agents)?.0 };
+            return Ok(Some((templates::temporary(&serde_json::to_string(&outline).expect("serialize an outline")), false, Recollection::default())));
         }
+        if chat.taught.is_none() { summary = super::continuity::latest(&db, &chat.id)?; }
         let facts = memory::facts(&db, assistant)?;
-        let lesson = lesson(&db, assistant, &facts, target)?;
-        let nothing = !aimed && lesson.soul.is_empty() && lesson.user.is_empty() && lesson.agents.is_empty() && lesson.core.is_empty() && !lesson.more;
+        let lesson = lesson(&db, assistant, &facts)?;
+        let nothing = lesson.soul.is_empty() && lesson.user.is_empty() && lesson.agents.is_empty() && lesson.core.is_empty() && !lesson.more;
         let chosen: Option<String> = db.query_row("SELECT meaning FROM assistants WHERE id = ?", [assistant], |row| row.get(0))?;
         let recollection = recall::recollect(&facts, &mut given, prompt, |facts| meaning::alike(&data_dir.join(super::DIR), chosen.as_deref(), facts, prompt, Reason::Message))?;
-        Ok(Some((templates::taught(aimed, &serde_json::to_string(&lesson).expect("serialize a lesson")), nothing, recollection)))
+        Ok(Some((templates::taught(&serde_json::to_string(&lesson).expect("serialize a lesson")), nothing, recollection)))
     };
     let (lesson, nothing, recollection) = read().unwrap_or_else(|error| { eprintln!("cannot read what an Assistant was taught: {error}"); None })?;
     let mut parts = vec![prompt.to_owned()];
     let digest = files::hash(lesson.as_bytes());
     if chat.taught.as_ref() != Some(&digest) && !(nothing && chat.taught.is_none()) {
-        chat.taught = Some(digest);
+        chat.taught = Some(digest.clone());
         parts.push(lesson);
+    }
+    if let Some(summary) = summary {
+        chat.taught.get_or_insert(digest);
+        parts.push(templates::continued_general(&summary));
     }
     chat.recalled = given;
     if !recollection.is_empty() { parts.push(templates::recalled(&serde_json::to_string(&recollection).expect("serialize a recollection"))); }
@@ -368,15 +360,15 @@ pub struct Save {
     outside: Option<String>,
 }
 
-pub async fn save(State(state): State<AppState>, Param(role): Param<Role>, Query(whose): Query<Whose>, Json(save): Json<Save>) -> Result<StatusCode, Failure> {
-    let home = whose.find(&state)?;
+pub async fn save(State(state): State<AppState>, Param(role): Param<Role>, Json(save): Json<Save>) -> Result<StatusCode, Failure> {
+    let home = home(&state)?;
     let dir = state.assistants.identity_dir(&home);
     settled(state.assistants.teach(&home, move |db, assistant| replace(db, &dir, assistant, role, &save.content, save.revision, save.outside.as_deref())).await)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn inspect(State(state): State<AppState>, Param(id): Param<String>) -> Result<Json<Proposal>, Failure> {
-    let home = keeper(&state, "identity_proposals", &id)?;
+    let home = home(&state)?;
     let found = proposal(&state.assistants.db.lock().unwrap(), &home, "id = ?", &id).map_err(|error| files::failure(io::Error::other(error)))?;
     found.map(Json).ok_or((StatusCode::NOT_FOUND, "This proposal no longer exists.".to_owned()))
 }
@@ -390,7 +382,7 @@ pub enum Action {
 }
 
 pub async fn decide(State(state): State<AppState>, Param(id): Param<String>, Json(action): Json<Action>) -> Result<StatusCode, Failure> {
-    let home = keeper(&state, "identity_proposals", &id)?;
+    let home = home(&state)?;
     let dir = state.assistants.identity_dir(&home);
     settled(state.assistants.teach(&home, move |db, assistant| {
         let Some(proposal) = proposal(db, assistant, "id = ?", &id)?.filter(|proposal| proposal.status == "open") else { return refuse(SETTLED) };

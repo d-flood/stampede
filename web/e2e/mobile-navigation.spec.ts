@@ -207,7 +207,7 @@ test('two Devices share one Home and each returns to its own Thread, apart from 
 		if (typeof payload !== 'string') return;
 		const message: ServerMessage = JSON.parse(payload);
 		if (message.type !== 'hello') return;
-		const home = message.assistants?.find((assistant) => !assistant.project);
+		const home = message.assistants?.[0];
 		const tab = home?.threads.find((thread) => thread.title === 'Taxes')?.chatId;
 		if (home && tab) notification = new URLSearchParams({ project: 'assistant:' + home.id, tab });
 	}));
@@ -226,26 +226,4 @@ test('two Devices share one Home and each returns to its own Thread, apart from 
 	await other.goto('/?' + notification);
 	await expect(drawer(other).getByRole('tab', { selected: true })).toHaveText('Taxes');
 	await expect(drawer(other).getByText('Find my receipts', { exact: true })).toBeVisible();
-});
-
-test('the rail and the Drawer open the same Project assistant, without a Tab', { tag: '@phone' }, async ({ page }) => {
-	await openProject(page, 'alpha');
-	const drawer = page.getByRole('region', { name: 'Drawer' });
-	const item = page.getByRole('menuitem', { name: 'Project assistant' });
-	await longPress((await showProjects(page)).getByRole('button', { name: 'alpha', exact: true }), async () => { await expect(item).toBeVisible(); });
-	await item.click();
-	await drawer.getByRole('button', { name: 'Fake Claude', exact: true }).click();
-	await expect(drawer.getByRole('group', { name: 'Target' })).toContainText('Works in alpha');
-	await drawer.getByRole('button', { name: 'New Thread' }).click();
-	await page.getByRole('textbox', { name: 'Name' }).fill('Release');
-	await page.getByRole('button', { name: 'Create' }).click();
-	await expect(drawer.getByRole('tab', { selected: true })).toHaveText('Release');
-	await drawer.getByRole('button', { name: 'Close Drawer' }).click();
-
-	await showProjects(page);
-	await page.getByRole('button', { name: 'Drawer', exact: true }).click();
-	await drawer.getByRole('radio', { name: 'Project' }).click();
-	await expect(drawer.getByRole('tab', { selected: true })).toHaveText('Release');
-	await drawer.getByRole('button', { name: 'Close Drawer' }).click();
-	await expect(page.getByRole('tab')).toHaveCount(0);
 });

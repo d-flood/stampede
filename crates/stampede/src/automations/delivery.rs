@@ -10,7 +10,7 @@ use super::{Automation, Belongs, Error, Happened, Occurrence, Outcome, Project, 
 use crate::{
     AppState,
     assistants::{Assistants, Thread, calls::Barred, linked::Linked},
-    chats::{Chat, Chats, sessions::{Known, Proof, SessionKey, Sessions}},
+    chats::{Chat, Chats, sessions::{Known, SessionKey, Sessions}},
     files::Failure,
     holder::Owner,
 };
@@ -89,23 +89,13 @@ pub struct Target {
     /// What finds a Chat again once it is reopened under another id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session: Option<SessionKey>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    checkout: Option<Proof>,
 }
 
 impl Target {
-    /// The Thread it is, if that works in a checkout of its own.
-    pub fn held(&self) -> Option<&str> {
-        self.checkout.as_ref().map(|_| self.place.id.as_str())
-    }
-
     pub fn standing(&self, assistants: &Assistants, known: &[Known]) -> Result<(), Barred> {
         if self.kind() != Kind::Thread { return Ok(()); }
-        let (assistant, thread) = assistants.thread(self.id()).ok_or_else(|| Barred { reason: assistants.missing(self.id()), stale: false })?;
-        if thread.target.as_ref().map(|target| &target.proof) != self.checkout.as_ref() {
-            return Err(Barred { reason: "This Thread has a different target. Review it before sending the message there.".to_owned(), stale: true });
-        }
-        assistants.stands(&assistant.id, None, self.checkout.as_slice(), known)
+        let (assistant, _) = assistants.thread(self.id()).ok_or_else(|| Barred { reason: assistants.missing(self.id()), stale: false })?;
+        assistants.stands(&assistant.id, None, &[], known)
     }
 
     fn key(&self) -> String {
@@ -135,11 +125,11 @@ impl Target {
     }
 
     pub fn chat(chat: &Chat) -> Self {
-        Self { place: Place { kind: Kind::Chat, id: chat.id.clone() }, title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), session: chat.session_key(), checkout: None }
+        Self { place: Place { kind: Kind::Chat, id: chat.id.clone() }, title: chat.title.clone().unwrap_or_else(|| chat.rig.clone()), session: chat.session_key() }
     }
 
     pub fn thread(thread: &Thread) -> Self {
-        Self { place: Place { kind: Kind::Thread, id: thread.id.clone() }, title: thread.title.clone(), session: None, checkout: thread.target.as_ref().map(|target| target.proof.clone()) }
+        Self { place: Place { kind: Kind::Thread, id: thread.id.clone() }, title: thread.title.clone(), session: None }
     }
 }
 
@@ -200,7 +190,6 @@ impl Conversations {
                 if thread.temporary { return Err("A Temporary Thread can't take reports.".to_owned()); }
                 match belongs {
                     Belongs::Project(project) if assistant.excludes(&own(&known, project)) => return Err("You excluded this Project from Home.".to_owned()),
-                    Belongs::Project(_) if !assistant.is_home() => return Err("That Thread belongs to another Assistant.".to_owned()),
                     Belongs::Assistant(id) if *id != assistant.id => return Err("That Thread belongs to another Assistant.".to_owned()),
                     _ => {}
                 }
@@ -225,7 +214,7 @@ impl Conversations {
         Ok(match self.find(belongs, place, session).await? {
             Found::Chat(chat) => Target::chat(&chat),
             Found::Thread(thread) => Target::thread(&thread),
-            Found::Linked(linked) => Target { place: place.clone(), title: linked.title, session: None, checkout: None },
+            Found::Linked(linked) => Target { place: place.clone(), title: linked.title, session: None },
         })
     }
 
@@ -255,7 +244,6 @@ impl Conversations {
         let chat = match self.find(belongs, &to.place, to.session.as_ref()).await? {
             Found::Chat(chat) => *chat,
             Found::Thread(thread) => {
-                self.assistants.steady(&thread)?;
                 match thread.chat_id.as_ref().and_then(|id| self.chats.session_chat(id)) {
                     Some(chat) => chat,
                     None if reopen => self.assistants.open(&thread.id).await.map_err(|error| error.to_string())?,

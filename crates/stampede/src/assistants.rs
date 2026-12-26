@@ -1,15 +1,17 @@
 use std::{collections::HashSet, fs, io, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock}, time::{SystemTime, UNIX_EPOCH}};
 
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Type};
 use serde::Serialize;
 use tokio::sync::{broadcast::error::RecvError, watch};
 use uuid::Uuid;
 
-use crate::{chats::{self, AnsweredQuestions, Chat, Chats, Item, Lifecycle, sessions::{SessionKey, Sessions}}, config::{Agent, Config, Rig}, holder::Owner, terminals::Terminals};
+use crate::{chats::{self, AnsweredQuestions, Chat, Chats, Item, Lifecycle, sessions::{Proof, SessionKey, Sessions}}, config::{Agent, Config, Rig}, holder::Owner, terminals::Terminals};
 
 pub mod briefing;
 pub mod calls;
 pub mod consolidation;
+pub mod continuity;
+mod coordination;
 pub mod copies;
 pub mod credentials;
 pub mod directions;
@@ -28,13 +30,12 @@ pub mod runtimes;
 pub mod scope;
 pub mod servers;
 pub mod summaries;
-pub mod target;
 
+use coordination::Roster;
 use directions::Rule;
 use linked::Linked;
 use summaries::Summary;
 use scope::{Copied, Excluded};
-use target::Target;
 
 pub const DIR: &str = "assistants";
 const HOME: &str = "home";
@@ -51,9 +52,6 @@ const BUSY: &str = "This Thread is still working or has queued messages. Wait fo
 pub struct Assistant {
     pub id: String,
     pub scope: String,
-    /// The main checkout or plain folder of the Project it is for, or None for Home.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
     pub default_rig: String,
     pub revision: i64,
     pub threads: Vec<Thread>,
@@ -91,12 +89,17 @@ pub struct Thread {
     pub id: String,
     pub title: String,
     pub default: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rig: Option<String>,
+    #[serde(skip)]
+    fresh: bool,
+    #[serde(skip)]
+    reviewed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuity_problem: Option<String>,
     /// It neither draws on nor adds to what the Assistant remembers, from its creation on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub temporary: bool,
-    /// The checkout it works in, which only the user moves. Home's Threads have none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub target: Option<Target>,
     /// The Chat holding the Thread's conversation, once a Device has opened it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
@@ -148,7 +151,7 @@ impl Began {
 pub struct Assistants {
     dir: PathBuf,
     db: Arc<Mutex<Connection>>,
-    changed: watch::Sender<Arc<Vec<Assistant>>>,
+    changed: watch::Sender<Arc<Roster>>,
     /// Holds off a second Chat for a Thread, and a Rig change, while one is opening.
     opening: tokio::sync::Mutex<()>,
     /// Lets one caller at a time decide which queued Linked Chats start.
@@ -170,14 +173,13 @@ impl Assistants {
         let dir = data_dir.join(DIR);
         private_dir(&dir)?;
         let db = connect(&dir.join("assistants.sqlite")).map_err(io::Error::other)?;
-        let listed = read(&db, sessions.host()).map_err(io::Error::other)?;
+        let listed = read(&db).map_err(io::Error::other)?;
         let assistants = Arc::new(Self { dir, db: Arc::new(Mutex::new(db)), changed: watch::Sender::new(Arc::new(listed)), opening: Default::default(), admitting: Default::default(), directing: Default::default(), rules: OnceLock::new(), config, chats, sessions, terminals, servers: Default::default(), meaning: Default::default() });
         let lifecycle = assistants.chats.lifecycle();
         assistants.reconcile().await?;
         assistants.follow(lifecycle);
         assistants.follow_linked().await?;
         assistants.follow_meaning();
-        assistants.follow_projects();
         assistants.resume_setups()?;
         for assistant in assistants.list().iter() { assistants.mirror(&assistant.id).await; }
         let sweeper = Arc::clone(&assistants);
@@ -192,11 +194,15 @@ impl Assistants {
         tokio::spawn(async move { assistants.admit_or_log().await });
     }
 
-    pub fn subscribe(&self) -> watch::Receiver<Arc<Vec<Assistant>>> {
+    pub fn subscribe(&self) -> watch::Receiver<Arc<Roster>> {
         self.changed.subscribe()
     }
 
     pub fn list(&self) -> Arc<Vec<Assistant>> {
+        Arc::clone(&self.changed.borrow().assistants)
+    }
+
+    pub fn roster(&self) -> Arc<Roster> {
         self.changed.borrow().clone()
     }
 
@@ -206,7 +212,11 @@ impl Assistants {
     }
 
     pub fn home(&self) -> Option<Assistant> {
-        self.list().iter().find(|assistant| assistant.is_home()).cloned()
+        self.list().first().cloned()
+    }
+
+    fn host(&self) -> &str {
+        self.sessions.host()
     }
 
     pub fn dir(&self) -> &Path {
@@ -235,24 +245,15 @@ impl Assistants {
             params![key.agent.name(), key.store, key.session_id], |row| row.get(0)).optional().unwrap_or_else(|error| { eprintln!("cannot read Threads: {error}"); None })
     }
 
-    /// Creates the Host's Home, or the assistant of an open Project, on `rig` with its default Thread. The first Device to choose decides for the rest.
-    pub async fn enable(&self, rig: &str, project: Option<&str>) -> io::Result<()> {
+    pub async fn enable(&self, rig: &str) -> io::Result<()> {
         let rig = self.rig(rig)?.name;
-        let target = match project {
-            Some(project) if self.locate(project).await?.is_some() => return Ok(()),
-            Some(project) => Some(self.prove(project).await?),
-            None => None,
-        };
-        let scope = target.as_ref().map_or(HOME.to_owned(), target::scope);
-        let main = target.as_ref().map(|proof| proof.main().to_string_lossy().into_owned());
-        let target = target.as_ref().map(target::text);
         let id = new_id();
         private_dir(&self.workspace(&id))?;
         let (assistant, now) = (id.clone(), now());
         let created = self.write(move |db| {
-            let created = db.execute("INSERT INTO assistants(id, scope, project, default_rig, created) VALUES (?, ?, ?, ?, ?) ON CONFLICT(scope) DO NOTHING", params![assistant, scope, main, rig, now])? > 0;
+            let created = db.execute("INSERT INTO assistants(id, scope, default_rig, created) VALUES (?, ?, ?, ?) ON CONFLICT(scope) DO NOTHING", params![assistant, HOME, rig, now])? > 0;
             if created {
-                db.execute("INSERT INTO threads(id, assistant, title, is_default, target_project, created) VALUES (?, ?, ?, 1, ?, ?)", params![new_id(), assistant, DEFAULT_THREAD, target, now])?;
+                db.execute("INSERT INTO threads(id, assistant, title, is_default, created) VALUES (?, ?, ?, 1, ?)", params![new_id(), assistant, DEFAULT_THREAD, now])?;
             }
             Ok(created)
         }).await?;
@@ -260,7 +261,7 @@ impl Assistants {
         Ok(())
     }
 
-    /// Changes the Rig new Threads start on, along with those that haven't started.
+    /// Changes General’s Rig and the default for new Threads.
     pub async fn choose_rig(&self, id: &str, rig: &str, revision: i64) -> io::Result<()> {
         let _opening = self.opening.lock().await;
         let rig = self.rig(rig)?;
@@ -269,7 +270,9 @@ impl Assistants {
             Ok(db.execute("UPDATE assistants SET default_rig = ?, revision = revision + 1 WHERE id = ? AND revision = ?", params![name, assistant, revision])? > 0)
         }).await?;
         if !changed { return Err(io::Error::other("Another Device already changed this Rig.")); }
-        for chat in self.chats.owned(&Owner::Assistant(id.to_owned())) { self.chats.refit(&chat.id, &rig).await?; }
+        if let Some(chat) = self.home().and_then(|home| home.threads.into_iter().find(|thread| thread.default)?.chat_id) {
+            self.chats.refit(&chat, &rig).await?;
+        }
         Ok(())
     }
 
@@ -277,24 +280,20 @@ impl Assistants {
         self.write(move |db| {
             db.execute("UPDATE OR REPLACE integration_uses SET rig = ? WHERE rig = ?", [&name, &original])?;
             db.execute("UPDATE linked_chats SET rig = ? WHERE rig = ?", [&name, &original])?;
+            db.execute("UPDATE threads SET rig = ? WHERE rig = ?", [&name, &original])?;
             consolidation::rename_rig(db, &original, &name)?;
             db.execute("UPDATE assistants SET default_rig = ?, revision = revision + 1 WHERE default_rig = ?", [name, original]).map(|_| ())
         }).await
     }
 
-    /// Creates a Thread, which for a Project's assistant works in the open Project given.
-    pub async fn create_thread(&self, assistant: &str, title: &str, temporary: bool, project: Option<&str>) -> io::Result<String> {
+    pub async fn create_thread(&self, assistant: &str, title: &str, rig: Option<&str>, temporary: bool) -> io::Result<String> {
         let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_CHARS).collect();
         if title.is_empty() { return Err(io::Error::other("Name the Thread.")); }
-        let Some(owner) = self.list().iter().find(|other| other.id == assistant).cloned() else { return Err(io::Error::other("This Assistant is no longer set up.")) };
-        let target = if owner.is_home() { None } else {
-            let project = project.ok_or_else(|| io::Error::other("Choose the Project this Thread works in."))?;
-            if self.locate(project).await?.is_none_or(|found| found.id != owner.id) { return Err(io::Error::other("That Project isn't a checkout of this assistant's.")); }
-            Some(target::text(&self.prove(project).await?))
-        };
+        let home = self.home().filter(|home| home.id == assistant).ok_or_else(|| io::Error::other("Home is no longer set up."))?;
+        let rig = self.rig(rig.unwrap_or(&home.default_rig))?.name;
         let (id, assistant) = (new_id(), assistant.to_owned());
         let thread = id.clone();
-        self.write(move |db| db.execute("INSERT INTO threads(id, assistant, title, temporary, target_project, created) VALUES (?, ?, ?, ?, ?, ?)", params![thread, assistant, title, temporary, target, now()]).map(|_| ())).await?;
+        self.write(move |db| db.execute("INSERT INTO threads(id, assistant, title, rig, temporary, created) VALUES (?, ?, ?, ?, ?, ?)", params![thread, assistant, title, rig, temporary, now()]).map(|_| ())).await?;
         Ok(id)
     }
 
@@ -309,12 +308,24 @@ impl Assistants {
         let owner = Owner::Assistant(assistant.id.clone());
         let workspace = self.directory(&assistant.id, &thread);
         private_dir(&workspace)?;
-        let chat = match thread.sessions.last() {
-            Some(link) => self.sessions.open(link.key.clone(), owner, None, Arc::clone(&self.chats)).await
-                .map_err(|error| if error.kind() == io::ErrorKind::NotFound { io::Error::other("Its last Session’s history is gone, so that Session can’t resume.") } else { error })?,
-            None => self.chats.create_dormant(owner, &workspace, &self.rig(&assistant.default_rig)?).await?,
+        let chat = match thread.sessions.last().filter(|_| !thread.fresh) {
+            Some(link) => match self.sessions.open(link.key.clone(), owner.clone(), None, Arc::clone(&self.chats)).await {
+                Ok(chat) => chat,
+                Err(error) if thread.default && matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::Unsupported) => {
+                    let chat = self.chats.create_dormant(owner, &workspace, &self.rig(&assistant.default_rig)?).await?;
+                    let items = self.sessions.stored(&link.key, false).await.unwrap_or_default();
+                    if let Err(error) = self.recover_general(&thread.id, &chat.id, items).await {
+                        self.chats.end(&chat.id);
+                        return Err(error);
+                    }
+                    return Ok(chat);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(io::Error::other("Its last Session’s history is gone, so that Session can’t resume.")),
+                Err(error) => return Err(error),
+            },
+            None => self.chats.create_dormant(owner, &workspace, &self.rig(thread.rig.as_ref().unwrap_or(&assistant.default_rig))?).await?,
         };
-        self.bind(thread_id, &chat.id, None).await?;
+        self.bind(thread_id, &chat, None).await?;
         Ok(chat)
     }
 
@@ -323,6 +334,7 @@ impl Assistants {
     pub async fn renew(&self, thread_id: &str, from: Option<&str>, rig: &str, handoff: Option<&str>) -> io::Result<()> {
         let _opening = self.opening.lock().await;
         let (assistant, thread) = self.thread(thread_id).ok_or_else(|| io::Error::other(self.missing(thread_id)))?;
+        if thread.default { return Err(io::Error::other("General manages its own context. Start a new Thread for a separate conversation.")); }
         if thread.chat_id.as_deref() != from { return Err(io::Error::other("This Thread changed on another Device. Review it, then try again.")); }
         if handoff.is_some_and(|text| text.trim().is_empty()) { return Err(io::Error::other("Write the Handoff first.")); }
         let rig = self.rig(rig)?;
@@ -335,7 +347,7 @@ impl Assistants {
                 self.link_open(id).await?;
                 if !self.chats.close_idle(id) { return Err(io::Error::other(BUSY)); }
             }
-            self.bind(thread_id, &chat.id, Some(if handoff.is_some() { Began::Handoff } else { Began::Clean })).await
+            self.bind(thread_id, &chat, Some(if handoff.is_some() { Began::Handoff } else { Began::Clean })).await
         }.await;
         if let Err(error) = replaced {
             self.chats.end(&chat.id);
@@ -382,8 +394,8 @@ impl Assistants {
         Ok(directory)
     }
 
-    async fn bind(&self, thread: &str, chat: &str, began: Option<Began>) -> io::Result<()> {
-        let (thread, chat) = (thread.to_owned(), chat.to_owned());
+    async fn bind(&self, thread: &str, chat: &Chat, began: Option<Began>) -> io::Result<()> {
+        let (thread, rig, chat) = (thread.to_owned(), chat.rig.clone(), chat.id.clone());
         self.write(move |db| {
             if let Some(began) = began {
                 // A Handoff can repeat what the Session that wrote it was supplied.
@@ -392,9 +404,9 @@ impl Assistants {
                 }
                 db.execute("UPDATE threads SET epoch = epoch + 1 WHERE id = ?", [&thread])?;
             } else {
-                db.execute("UPDATE threads SET epoch = COALESCE((SELECT epoch FROM sessions WHERE thread = ?1 ORDER BY position DESC LIMIT 1), epoch) WHERE id = ?1", [&thread])?;
+                db.execute("UPDATE threads SET epoch = COALESCE((SELECT epoch FROM sessions WHERE thread = ?1 ORDER BY position DESC LIMIT 1), epoch) WHERE id = ?1 AND NOT is_default", [&thread])?;
             }
-            db.execute("UPDATE threads SET chat = ?, began = ? WHERE id = ?", params![chat, began.map(Began::name), thread]).map(|_| ())
+            db.execute("UPDATE threads SET chat = ?, began = ?, rig = CASE WHEN NOT is_default THEN ? END WHERE id = ?", params![chat, began.map(Began::name), rig, thread]).map(|_| ())
         }).await
     }
 
@@ -415,7 +427,7 @@ impl Assistants {
                 VALUES (?1, (SELECT COALESCE(MAX(position), 0) + 1 FROM sessions WHERE thread = ?1), ?2, ?3, ?4, ?5, (SELECT epoch FROM threads WHERE id = ?1))
                 ON CONFLICT(agent, store, session_id) DO UPDATE SET thread = excluded.thread, position = excluded.position, began = excluded.began, epoch = excluded.epoch",
                 params![thread, key.agent.name(), key.store, key.session_id, began])?;
-            db.execute("UPDATE threads SET began = NULL WHERE id = ?", [thread]).map(|_| ())
+            db.execute("UPDATE threads SET began = NULL, continuity_problem = NULL WHERE id = ?", [thread]).map(|_| ())
         }).await
     }
 
@@ -445,7 +457,6 @@ impl Assistants {
                         Ok(()) => assistants.follow_source(&id).await,
                         failed => failed,
                     },
-                    Ok(Lifecycle::Adrift(_)) => assistants.recheck().await,
                     Ok(_) => Ok(()),
                     Err(RecvError::Lagged(_)) => {
                         let _opening = assistants.opening.lock().await;
@@ -460,23 +471,28 @@ impl Assistants {
 
     /// Commits `change`, then tells every Device.
     async fn write<T: Send + 'static>(&self, change: impl FnOnce(&Transaction) -> rusqlite::Result<T> + Send + 'static) -> io::Result<T> {
-        let (db, changed, sessions) = (Arc::clone(&self.db), self.changed.clone(), Arc::clone(&self.sessions));
-        tokio::task::spawn_blocking(move || commit(&db, &changed, sessions.host(), change)).await.map_err(io::Error::other)?.map_err(|error: rusqlite::Error| io::Error::other(error))
+        let (db, changed) = (Arc::clone(&self.db), self.changed.clone());
+        tokio::task::spawn_blocking(move || commit(&db, &changed, change)).await.map_err(io::Error::other)?.map_err(|error: rusqlite::Error| io::Error::other(error))
     }
 }
 
-fn commit<T, E: From<rusqlite::Error>>(db: &Mutex<Connection>, changed: &watch::Sender<Arc<Vec<Assistant>>>, host: &str, change: impl FnOnce(&Transaction) -> Result<T, E>) -> Result<T, E> {
+fn commit<T, E: From<rusqlite::Error>>(db: &Mutex<Connection>, changed: &watch::Sender<Arc<Roster>>, change: impl FnOnce(&Transaction) -> Result<T, E>) -> Result<T, E> {
     let mut db = db.lock().unwrap();
     let transaction = db.transaction()?;
     let result = change(&transaction)?;
     transaction.commit()?;
-    let listed = read(&db, host)?;
+    publish(&db, changed)?;
+    Ok(result)
+}
+
+fn publish(db: &Connection, changed: &watch::Sender<Arc<Roster>>) -> rusqlite::Result<()> {
+    let listed = read(db)?;
     changed.send_if_modified(|current| {
         let differs = **current != listed;
         if differs { *current = Arc::new(listed); }
         differs
     });
-    Ok(result)
+    Ok(())
 }
 
 fn connect(path: &Path) -> rusqlite::Result<Connection> {
@@ -494,7 +510,7 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
             );
             CREATE TABLE threads (
                 id TEXT PRIMARY KEY, assistant TEXT NOT NULL REFERENCES assistants(id), title TEXT NOT NULL,
-                is_default INTEGER NOT NULL DEFAULT 0, temporary INTEGER NOT NULL DEFAULT 0, target_project TEXT,
+                is_default INTEGER NOT NULL DEFAULT 0, temporary INTEGER NOT NULL DEFAULT 0,
                 chat TEXT UNIQUE, created INTEGER NOT NULL
             );
             CREATE UNIQUE INDEX default_thread ON threads(assistant) WHERE is_default = 1;
@@ -585,7 +601,7 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
     }
     if version < 11 {
         let transaction = db.transaction()?;
-        transaction.execute_batch(target::TABLES)?;
+        transaction.execute_batch("ALTER TABLE drafts ADD COLUMN proof TEXT;")?;
         transaction.pragma_update(None, "user_version", 11)?;
         transaction.commit()?;
     }
@@ -641,6 +657,28 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
             PRAGMA user_version = 18;")?;
         transaction.commit()?;
     }
+    if version < 19 {
+        db.pragma_update(None, "foreign_keys", "OFF")?;
+        let transaction = db.transaction()?;
+        transaction.execute_batch(coordination::TABLES)?;
+        transaction.pragma_update(None, "user_version", 19)?;
+        transaction.commit()?;
+        db.pragma_update(None, "foreign_keys", "ON")?;
+    }
+    if version < 20 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch("
+            ALTER TABLE threads ADD COLUMN rig TEXT;
+            ALTER TABLE threads ADD COLUMN reviewed TEXT;
+            ALTER TABLE threads ADD COLUMN continuity_problem TEXT;
+            UPDATE threads SET rig = (SELECT default_rig FROM assistants WHERE id = assistant) WHERE NOT is_default;
+            CREATE TABLE continuity (
+                thread TEXT NOT NULL REFERENCES threads(id), epoch INTEGER NOT NULL, summary TEXT NOT NULL, created INTEGER NOT NULL,
+                PRIMARY KEY (thread, epoch)
+            );
+            PRAGMA user_version = 20;")?;
+        transaction.commit()?;
+    }
     Ok(db)
 }
 
@@ -657,19 +695,31 @@ fn session(row: &Row) -> rusqlite::Result<Option<SessionKey>> {
     agent.map(|agent| Ok(SessionKey { agent, store: row.get(1)?, session_id: row.get(2)? })).transpose()
 }
 
-fn read(db: &Connection, host: &str) -> rusqlite::Result<Vec<Assistant>> {
-    let mut assistants = db.prepare("SELECT id, scope, default_rig, revision, scope_revision, drafted, integrated, taught, meaning, project, consolidated FROM assistants WHERE enabled = 1 ORDER BY created")?;
-    let mut threads = db.prepare("SELECT id, title, is_default, chat, began, temporary, target_project FROM threads WHERE assistant = ? AND removed IS NULL ORDER BY is_default DESC, created, rowid")?;
-    let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, scope_revision: row.get(4)?, drafted: row.get(5)?, integrated: row.get(6)?, taught: row.get(7)?, meaning: row.get(8)?, project: row.get(9)?, consolidated: row.get(10)?, proposals: 0, identity_proposals: 0, suggestions: 0, consent: None, linked_limit: linked::LIMIT, threads: Vec::new(), excluded: Vec::new() }))?
+fn stored_proof(row: &Row, column: usize) -> rusqlite::Result<Option<Proof>> {
+    row.get::<_, Option<String>>(column)?.map(|text| serde_json::from_str(&text)).transpose()
+        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error)))
+}
+
+fn proof_text(proof: &Proof) -> String {
+    serde_json::to_string(proof).expect("a proof serializes to JSON")
+}
+
+fn read(db: &Connection) -> rusqlite::Result<Roster> {
+    let mut assistants = db.prepare("SELECT id, scope, default_rig, revision, scope_revision, drafted, integrated, taught, meaning, consolidated FROM assistants WHERE enabled = 1 AND scope = 'home'")?;
+    let mut threads = db.prepare("SELECT id, title, is_default, chat, began, temporary, rig,
+        is_default AND epoch > COALESCE((SELECT s.epoch FROM sessions s WHERE s.thread = t.id ORDER BY s.position DESC LIMIT 1), 0), reviewed, continuity_problem
+        FROM threads t WHERE assistant = ? AND removed IS NULL ORDER BY is_default DESC, created, rowid")?;
+    let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, scope_revision: row.get(4)?, drafted: row.get(5)?, integrated: row.get(6)?, taught: row.get(7)?, meaning: row.get(8)?, consolidated: row.get(9)?, proposals: 0, identity_proposals: 0, suggestions: 0, consent: None, linked_limit: linked::LIMIT, threads: Vec::new(), excluded: Vec::new() }))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    assistants.into_iter().map(|assistant| {
+    let assistants = assistants.into_iter().map(|assistant| {
         let excluded = scope::excluded(db, &assistant.id)?;
         let threads = threads.query_map([&assistant.id], |row| {
             let id: String = row.get(0)?;
-            Ok(Thread { sessions: links(db, &id)?, copied: scope::copied(db, &id, &excluded)?, linked: linked::of(db, &id)?, summaries: summaries::of(db, &id)?, id, title: row.get(1)?, default: row.get(2)?, chat_id: row.get(3)?, began: Began::named(row.get(4)?), temporary: row.get(5)?, target: target::stored(row, 6)?.map(|proof| Target::of(proof, host)) })
+            Ok(Thread { sessions: links(db, &id)?, copied: scope::copied(db, &id, &excluded)?, linked: linked::of(db, &id)?, summaries: summaries::of(db, &id)?, id, title: row.get(1)?, default: row.get(2)?, chat_id: row.get(3)?, began: Began::named(row.get(4)?), temporary: row.get(5)?, rig: row.get(6)?, fresh: row.get(7)?, reviewed: row.get(8)?, continuity_problem: row.get(9)? })
         })?.collect::<rusqlite::Result<_>>()?;
         Ok(Assistant { threads, excluded, proposals: integrations::waiting(db, &assistant.id)?, identity_proposals: identity::waiting(db, &assistant.id)?, suggestions: consolidation::suggested(db, &assistant.id)?, consent: consolidation::consent(db, &assistant.id)?, ..assistant })
-    }).collect()
+    }).collect::<rusqlite::Result<_>>()?;
+    Ok(Roster { assistants: Arc::new(assistants), project_links: coordination::projects(db)? })
 }
 
 /// Every directory an Assistant's Agents work in.

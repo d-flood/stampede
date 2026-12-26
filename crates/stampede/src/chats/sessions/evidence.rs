@@ -18,6 +18,13 @@ impl Known {
         platform::identity(&common).ok()
     }
 
+    pub(crate) fn in_family(&self, family: &str) -> bool {
+        if let Some(directory) = family.strip_prefix("folder:") {
+            return platform::identity(Path::new(&self.path)).is_ok_and(|found| found == directory);
+        }
+        family.strip_prefix("git:").is_some_and(|repository| self.repository().as_deref() == Some(repository))
+    }
+
     /// The Project its Sessions are catalogued under: for a worktree, its parent.
     pub fn owner(&self) -> &str {
         self.parent.as_ref().unwrap_or(&self.id)

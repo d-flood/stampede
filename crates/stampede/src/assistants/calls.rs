@@ -62,8 +62,7 @@ pub struct Wanted {
     pub arguments: Map<String, Value>,
     pub target: Option<String>,
     pub project: Option<String>,
-    /// The Thread of a Project's assistant that asks, whose own target the call concerns.
-    pub thread: Option<String>,
+
 }
 
 /// An exact call, with all that identifies what would answer it.
@@ -94,8 +93,6 @@ pub struct Call {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project: Option<Concern>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    thread: Option<String>,
     /// Which directories it concerned when the user reviewed it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     checkouts: Vec<Proof>,
@@ -110,14 +107,9 @@ impl Call {
         }
     }
 
-    /// The Thread whose target it is held to, if any.
-    pub fn thread(&self) -> Option<&str> {
-        self.thread.as_deref()
-    }
-
     /// The same call, to be bound to what would answer it now.
     pub fn wanted(&self) -> Wanted {
-        Wanted { role: self.role, integration: self.integration.clone(), tool: self.tool.clone(), arguments: self.arguments.clone(), target: self.target.clone(), project: self.project.as_ref().filter(|_| self.thread.is_none()).map(|project| project.id.clone()), thread: self.thread.clone() }
+        Wanted { role: self.role, integration: self.integration.clone(), tool: self.tool.clone(), arguments: self.arguments.clone(), target: self.target.clone(), project: self.project.as_ref().map(|project| project.id.clone()) }
     }
 }
 
@@ -162,11 +154,10 @@ pub struct Line {
 }
 
 /// Whether `text` holds the path itself, or one inside it.
-fn names(text: &str, path: &str, target: Option<&str>) -> bool {
+fn names(text: &str, path: &str) -> bool {
     let boundary = |rest: &str| !rest.starts_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.'));
     !path.is_empty() && text.match_indices(path).any(|(at, _)| {
-        let inside = target.is_some_and(|root| root != path && Path::new(root).starts_with(path) && text[at..].strip_prefix(root).is_some_and(boundary));
-        !inside && boundary(&text[at + path.len()..])
+        boundary(&text[at + path.len()..])
     })
 }
 
@@ -194,10 +185,10 @@ fn texts(value: &Value, found: &mut Vec<String>) {
 }
 
 /// The known Projects that arguments name, by id or by a path in them, innermost first.
-fn named<'a, 'v>(arguments: impl IntoIterator<Item = &'v Value>, known: &'a [Known], target: Option<&str>) -> Vec<&'a Known> {
+fn named<'a, 'v>(arguments: impl IntoIterator<Item = &'v Value>, known: &'a [Known]) -> Vec<&'a Known> {
     let mut found = Vec::new();
     arguments.into_iter().for_each(|value| texts(value, &mut found));
-    let mut named: Vec<_> = known.iter().filter(|project| found.iter().any(|text| *text == project.id || names(text, &project.path, target))).collect();
+    let mut named: Vec<_> = known.iter().filter(|project| found.iter().any(|text| *text == project.id || names(text, &project.path))).collect();
     named.sort_by_key(|project| std::cmp::Reverse(project.path.len()));
     named
 }
@@ -206,7 +197,7 @@ fn named<'a, 'v>(arguments: impl IntoIterator<Item = &'v Value>, known: &'a [Kno
 pub(super) fn permitted<'v>(db: &rusqlite::Connection, assistant: &str, project: Option<&Concern>, arguments: impl IntoIterator<Item = &'v Value>, known: &[Known]) -> Result<(), Barred> {
     let excluded = scope::excluded(db, assistant).map_err(|error| held(error.to_string()))?;
     let concern = project.map(|project| known.iter().find(|known| known.id == project.id).cloned().unwrap_or_else(|| Known { id: project.id.clone(), path: project.path.clone(), parent: None }));
-    let concerned: Vec<Known> = concern.into_iter().chain(named(arguments, known, None).into_iter().cloned()).collect();
+    let concerned: Vec<Known> = concern.into_iter().chain(named(arguments, known).into_iter().cloned()).collect();
     match concerned.iter().find(|project| excluded.iter().any(|excluded| excluded.covers(project))) {
         Some(project) => Err(excluded_from_home(project)),
         None => Ok(()),
@@ -223,18 +214,9 @@ pub(super) fn unmoved(checkouts: &[Proof], host: &str) -> Result<(), Barred> {
 }
 
 impl Assistants {
-    /// The Project something concerns and the directories to hold it to: the target of the Thread that asks, or else the Project it was
-    /// said to concern and those its arguments name, innermost first.
-    pub async fn concern<'v>(&self, project: Option<String>, thread: Option<&str>, arguments: impl IntoIterator<Item = &'v Value>, known: &[Known]) -> Result<(Option<Concern>, Vec<Proof>), String> {
+    pub async fn concern<'v>(&self, project: Option<String>, arguments: impl IntoIterator<Item = &'v Value>, known: &[Known]) -> Result<(Option<Concern>, Vec<Proof>), String> {
         let explicit = project.map(|id| known.iter().find(|project| project.id == id).ok_or("This Host knows no Project with that id.")).transpose()?;
-        if let Some(id) = thread {
-            let (_, thread) = self.thread(id).ok_or_else(|| self.missing(id))?;
-            self.steady(&thread)?;
-            let held = thread.target.ok_or("This Thread has no target.")?;
-            if explicit.into_iter().chain(named(arguments, known, Some(&held.path))).any(|project| project.id != held.project) { return Err("This Thread acts only on its own target. The user can start a Thread in the other checkout.".to_owned()); }
-            return Ok((Some(Concern { id: held.project, path: held.path }), vec![held.proof]));
-        }
-        let mut concerned: Vec<&Known> = explicit.into_iter().chain(named(arguments, known, None)).collect();
+        let mut concerned: Vec<&Known> = explicit.into_iter().chain(named(arguments, known)).collect();
         concerned.dedup_by_key(|project| &project.id);
         let mut checkouts = Vec::new();
         for project in &concerned { checkouts.push(self.sessions.prove(Path::new(&project.path)).await.map_err(|error| error.to_string())?); }
@@ -243,7 +225,7 @@ impl Assistants {
 
     /// Finds exactly what would answer a call now, so the user can approve that and nothing else.
     pub async fn pin(self: &Arc<Self>, assistant: &str, wanted: Wanted, known: &[Known]) -> Result<Call, String> {
-        let Wanted { role, integration: id, tool, arguments, target, project, thread } = wanted;
+        let Wanted { role, integration: id, tool, arguments, target, project } = wanted;
         let shown = Value::Object(arguments.clone()).to_string();
         if shown.len() > ARGUMENTS_BYTES { return Err("Those `arguments` are over 4 KiB, too much for the user to review.".to_owned()); }
         let mut found = Vec::new();
@@ -282,8 +264,8 @@ impl Assistants {
             let path = program.ok_or("This Host doesn't have the program that starts it.")?;
             Some(pinned(path).await?)
         };
-        let (project, checkouts) = self.concern(project, thread.as_deref(), arguments.values(), known).await?;
-        let call = Call { role, integration: id, name: active.name.clone(), revision: active.revision, digest: active.digest.clone(), credential_generation, tool, definition, program, url, arguments, target, project, thread, checkouts };
+        let (project, checkouts) = self.concern(project, arguments.values(), known).await?;
+        let call = Call { role, integration: id, name: active.name.clone(), revision: active.revision, digest: active.digest.clone(), credential_generation, tool, definition, program, url, arguments, target, project, checkouts };
         self.standing(assistant, &call, known).map_err(|barred| barred.reason)?;
         Ok(call)
     }
@@ -291,11 +273,10 @@ impl Assistants {
     /// Whether everything the user approved of a call is as it was. Its decisions are serialized with those that change any of it.
     pub fn standing(&self, assistant: &str, call: &Call, known: &[Known]) -> Result<(), Barred> {
         unmoved(&call.checkouts, self.host())?;
-        let called = self.called(assistant);
         let db = self.db.lock().unwrap();
         let read = |error: rusqlite::Error| held(error.to_string());
         let name = &call.name;
-        let removed = || stale(format!("{name} was removed from {called}."));
+        let removed = || stale(format!("{name} was removed from Home."));
         let integration = integrations::find(&db, assistant, &call.integration).map_err(read)?.ok_or_else(removed)?;
         let active = integration.active.as_ref().ok_or_else(removed)?;
         if active.revision != call.revision || active.digest != call.digest { return Err(stale(format!("{name} is now revision {}, not the revision {} this was approved for.", active.revision, call.revision))); }
@@ -306,7 +287,7 @@ impl Assistants {
         let Some(tool) = tool else { return Err(stale(format!("{name} no longer offers {}.", call.tool))) };
         if tool.tool.digest != call.definition { return Err(stale(format!("{name} changed what {} does.", call.tool))); }
         if integration.disabled { return Err(held(format!("{name} is turned off."))); }
-        if !tool.enabled { return Err(held(format!("{} is turned off for {called}.", call.tool))); }
+        if !tool.enabled { return Err(held(format!("{} is turned off for Home.", call.tool))); }
         permitted(&db, assistant, call.project.as_ref(), call.arguments.values(), known)
     }
 
@@ -316,14 +297,10 @@ impl Assistants {
         permitted(&self.db.lock().unwrap(), assistant, project, [], known)
     }
 
-    fn called(&self, assistant: &str) -> String {
-        self.list().iter().find(|other| other.id == assistant).map_or("Home".to_owned(), super::Assistant::called)
-    }
-
     /// Waits for the server a call is for, without starting or contacting it.
     pub async fn line(self: &Arc<Self>, assistant: &str, call: &Call) -> Result<Line, String> {
-        let integration = self.integration(assistant, &call.integration).map_err(|error| error.to_string())?.ok_or_else(|| format!("{} was removed from {}.", call.name, self.called(assistant)))?;
-        let active = integration.active.clone().ok_or_else(|| format!("{} was removed from {}.", call.name, self.called(assistant)))?;
+        let integration = self.integration(assistant, &call.integration).map_err(|error| error.to_string())?.ok_or_else(|| format!("{} was removed from Home.", call.name))?;
+        let active = integration.active.clone().ok_or_else(|| format!("{} was removed from Home.", call.name))?;
         let turn = tokio::time::timeout(BUSY, self.servers.client.turn(&key(&integration.id, active.revision))).await.map_err(|_| format!("{} was busy with another call for too long.", call.name))?;
         Ok(Line { assistants: Arc::clone(self), integration, active, program: call.program.clone(), credential_generation: call.credential_generation, turn })
     }

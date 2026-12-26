@@ -43,13 +43,11 @@
 		onclose(id: string): void;
 		ondelete(id: string): void;
 		onworktree(project: Project): void;
-		/** Opens the Project assistant, for new Threads to work in this checkout. */
-		onassistant(id: string): void;
 		onmenu(id: string): void;
 		onicon(project: Project): void;
 	};
 
-	let { project, label, labels, tiles, epics, root, working = false, background = false, needs = 0, trunk, focused, wide = false, shown = true, owned = new Map(), onfold, children, tabList, onfocus, onclose, ondelete, onworktree, onassistant, onmenu, onicon }: Props =
+	let { project, label, labels, tiles, epics, root, working = false, background = false, needs = 0, trunk, focused, wide = false, shown = true, owned = new Map(), onfold, children, tabList, onfocus, onclose, ondelete, onworktree, onmenu, onicon }: Props =
 		$props();
 
 	const runs = $derived(epics.filter((epic) => epic.run && !epic.archived));
@@ -105,7 +103,7 @@
 	{@const description = [name, tile.status].filter(Boolean).join(', ')}
 	<Menu
 		context
-		items={named(name, [{ label: 'Project assistant', onselect: () => onassistant(tile.id) }, { label: 'Delete worktree', onselect: () => ondelete(tile.id) }])}
+		items={named(name, [{ label: 'Delete worktree', onselect: () => ondelete(tile.id) }])}
 	>
 		{#snippet trigger(props)}
 			<button
@@ -133,7 +131,6 @@
 <li class:wide class:counted={tiles.length > 0} data-flip={wide ? `project:${project.id}` : undefined} data-sort-id={project.id} data-sort-label={label}>
 	<div class="head" class:parent={active && project.id !== focused}>
 		<Menu context items={named(label, [
-			{ label: 'Project assistant', onselect: () => onassistant(project.id) },
 			{ label: 'Change project icon…', onselect: () => onicon(project) },
 			...(trunk
 				? [{ label: `Pull ${trunk.branch}`, icon: ArrowDown, hint: `${trunk.behind} new`, disabled: !!progress[project.id], onselect: () => perform(project.id, 'trunk', () => pullTrunk(project.id)) }]

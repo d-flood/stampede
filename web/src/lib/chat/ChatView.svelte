@@ -12,7 +12,7 @@
 <script lang="ts">
 	import { automations, reports as readReports, type Report } from '#lib/automations.svelte.ts';
 	import { sessionKey } from '#lib/shell/session-search.svelte.ts';
-	import { cancelSummary, discardDirected, earlierSessions, linkedById, linkedChat, linkedStatus, nameOf, originOf, threadOf } from '#lib/assistants.svelte.ts';
+	import { cancelSummary, discardDirected, earlierSessions, linkedById, linkedChat, linkedStatus, originOf, projectLinks, threadOf } from '#lib/assistants.svelte.ts';
 	import ChatComposer from '#lib/chat/ChatComposer.svelte';
 	import Directing from '#lib/chat/Directing.svelte';
 	import EarlierSessions from '#lib/chat/EarlierSessions.svelte';
@@ -69,7 +69,7 @@
 	import GitFork from '~icons/ph/git-fork';
 	import Plus from '~icons/ph/plus';
 
-	let { device, chat, chats, movable = true, onmoveproject, onchat, onsource, onthread, onnewsession, divert, items, opened, onopen, active, floatingNav = false, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff, onfile, onartifact, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; /** Opens the conversation a source link names. */ onsource?(id: string): void; /** Shows an Assistant's Thread. */ onthread?(id: string): void; /** Starts the next Session of the Thread this Chat holds. */ onnewsession?(): void; /** Whether the user must first settle where a Thread acts. Runs `proceed` once they have. */ divert?(proceed: () => void): boolean; items: Item[]; opened: string[]; onopen(path: string[]): void; active: boolean; floatingNav?: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; onartifact?(path: string): void; scroller?: HTMLElement | null } =
+	let { device, chat, chats, movable = true, onmoveproject, onchat, onsource, onthread, onnewsession, items, opened, onopen, active, floatingNav = false, focused = false, project, root, branch, changes = 0, onchanges, codexResets = null, ondiff, onfile, onartifact, scroller = $bindable() }: { device: Device; chat: Chat; chats: Chat[]; movable?: boolean; onmoveproject?(): void; onchat(chat: Chat): void; /** Opens the conversation a source link names. */ onsource?(id: string): void; /** Shows an Assistant's Thread. */ onthread?(id: string): void; /** Starts the next Session of the Thread this Chat holds. */ onnewsession?(): void; items: Item[]; opened: string[]; onopen(path: string[]): void; active: boolean; floatingNav?: boolean; focused?: boolean; project?: string; root?: string; branch?: string; changes?: number; onchanges?(): void; codexResets?: ResetCredits | null; ondiff?(path: string): void; onfile?(path: string, cursor?: Cursor): void; onartifact?(path: string): void; scroller?: HTMLElement | null } =
 		$props();
 
 	const causes: Record<Ended, string> = {
@@ -105,7 +105,7 @@
 		}
 		return placed;
 	});
-	const lasting = $derived(thread?.temporary ? `Temporary Thread. ${nameOf(assistantOf(owner))} brings no memories here and keeps none, but ${agentNames[chat.agent]} and your History keep the conversation.` : undefined);
+	const lasting = $derived(thread?.temporary ? `Temporary Thread. Home brings no memories here and keeps none, but ${agentNames[chat.agent]} and your History keep the conversation.` : undefined);
 	function typed(item: Extract<Item, { kind: 'user' }>) {
 		if (item.template === 'directed' || item.template === 'summary') return item.text.slice(item.text.indexOf('\n') + 1);
 		const text = item.template === 'render-errors' ? item.text.replace(/^\/render-errors /, '') : item.text;
@@ -184,6 +184,8 @@
 	const source = $derived(chats.find(({ id }) => id === (chat.handoffFrom ?? chat.forkedFrom)));
 	const handoffs = $derived(chats.filter(({ handoffFrom }) => handoffFrom === chat.id));
 	const origin = $derived(originOf(chat));
+	const starter = $derived(chats.find(({ id }) => id === origin?.starter?.chatId));
+	const group = $derived(thread ?? projectLinks(chat.id));
 	let unsent = $state<string>();
 	const act = (action: Promise<void>) => {
 		unsent = undefined;
@@ -193,7 +195,7 @@
 		...(origin?.linked.directions ?? []).filter(({ state }) => state !== 'asking').map(({ id, from, text, state, problem }) => ({
 			id, text, problem, label: state === 'uncertain' ? `May have arrived from ${from}` : `Queued from ${from}`, cancel: state === 'uncertain' ? 'Dismiss' : 'Discard message', oncancel: () => act(discardDirected(origin!.linked.id, id))
 		})),
-		...(thread?.summaries ?? []).map(({ id, request, linked, uncertain, problem }) => {
+		...(group?.summaries ?? []).map(({ id, request, linked, uncertain, problem }) => {
 			const blocked = linked.flatMap((id) => {
 				const member = linkedById(id)?.linked;
 				return member && linkedStatus(member, linkedChat(member, chats)).tone === 'waiting' ? [member.title] : [];
@@ -211,7 +213,11 @@
 	const attachment = untrack(() => attach(device, chat.id, saved?.item ?? (landings.has(chat.id) ? chat.landing?.item : undefined)));
 	const attached = $derived(attachment.attached);
 	const empty = $derived(attached && !items.length && !earlier?.sessions.length && !chat.queued.length && !chat.unread?.length && !chat.settingChanges?.length && !reports.length);
-	const capabilities = $derived(attachment.capabilities);
+	const capabilities = $derived(thread?.default ? {
+		...attachment.capabilities,
+		compacts: false,
+		commands: attachment.capabilities.commands.filter(({ name }) => !['clear', 'new', 'reset', 'compact'].includes(name))
+	} : attachment.capabilities);
 	let attending = $state<string>();
 	const request = $derived(attachment.requests.find(({ subagent }) => subagent && subagent === attending) ?? attachment.requests[0]);
 	const asker = $derived(request?.subagent && subagents.find(({ subagent }) => subagent.id === request.subagent)?.subagent.task);
@@ -305,7 +311,7 @@
 	const live = $derived(device.connection === 'connected');
 	let handoff = $state<Handoff>();
 	let mover = $state<MoveToWorktree>();
-	const onhandoff = $derived(onnewsession ?? (!chat.locationError && handoff?.enabled('handoff') ? () => handoff?.show({ mode: 'handoff' }) : undefined));
+	const onhandoff = $derived(thread?.default ? undefined : onnewsession ?? (!chat.locationError && handoff?.enabled('handoff') ? () => handoff?.show({ mode: 'handoff' }) : undefined));
 	const branches = $derived(chat.locationError ? [] : !branching ? (onnewsession ? [{ label: 'New Session…', icon: Plus, disabled: !live, onselect: onnewsession }] : []) : [
 		{ label: 'New Chat from here…', icon: GitFork, disabled: !handoff?.enabled(), onselect: () => handoff?.show() },
 		...(onmoveproject ? [{ label: 'Move to Project…', icon: FolderSimple, disabled: !canMove(chat, device), onselect: onmoveproject }] : movable ? [{ label: 'Move to new worktree…', icon: GitBranch, disabled: !mover?.enabled(), onselect: () => mover?.show() }] : [])
@@ -462,11 +468,6 @@
 	}
 
 	function answer(request: Request, answer: Answer) {
-		const denies = 'allow' in answer && !answer.allow;
-		if (denies || !divert?.(() => respond(request, answer))) respond(request, answer);
-	}
-
-	function respond(request: Request, answer: Answer) {
 		const images = 'responses' in answer && !('images' in answer) ? composer?.take() : undefined;
 		device.send({ type: 'chat.answer', chatId: chat.id, requestId: request.id, answer: images?.length ? { ...answer, images } : answer });
 	}
@@ -684,11 +685,17 @@
 <!-- svelte-ignore a11y_interactive_supports_focus (Dropped images have the Attach image button as their keyboard path.) -->
 <div class="panel" class:phone={form() === 'phone'} class:unlinked={!onfile} class:fresh={form() === 'desktop' && !selected && empty} role="tabpanel" hidden={!active} ondragover={dragover} ondrop={drop} {@attach links}>
 	{#if !selected}
-		{#if source || handoffs.length || forks.length || origin || thread?.linked}
+		{#if source || handoffs.length || forks.length || origin || group?.linked}
 			<div class="handoffs" aria-label="Related Chats">
-				{#if origin && onthread}<Button title="The Thread that started this Chat" onclick={() => onthread(origin.thread.id)}>Linked from {nameOf(origin.assistant.id)} · {origin.thread.title}</Button>{/if}
-				{#if origin}<Directing assistant={origin.assistant} linked={origin.linked} {chat} disabled={!live} onstop={() => device.send({ type: 'chat.interrupt', chatId: chat.id })} />{/if}
-				{#if thread?.linked}<LinkedChats linked={thread.linked} {chats} {onchat} {onsource} />{/if}
+				{#if origin?.thread && onthread}
+					{@const thread = origin.thread}
+					<Button title="Home · {thread.title}" onclick={() => onthread(thread.id)}><span class="origin">Linked from Home · {thread.title}</span></Button>
+				{:else if origin?.starter}
+					{@const parent = origin.starter}
+					<Button title={origin.name} onclick={() => starter ? onchat(starter) : onsource?.(parent.source)}><span class="origin">Linked from {origin.name}</span></Button>
+				{/if}
+				{#if origin}<Directing name={origin.name} showName={!origin.starter} linked={origin.linked} {chat} disabled={!live} onstop={() => device.send({ type: 'chat.interrupt', chatId: chat.id })} />{/if}
+				{#if group?.linked}<LinkedChats linked={group.linked} {chats} {onchat} {onsource} />{/if}
 				{#if source}<Button onclick={() => onchat(source)}>Source Chat · {source.rig}</Button>{/if}
 				{#each handoffs as target (target.id)}<Button onclick={() => onchat(target)}>New Chat · {target.rig}</Button>{/each}
 				{#each forks as target (target.id)}<Button onclick={() => onchat(target)}>Fork · {target.rig}</Button>{/each}
@@ -704,7 +711,7 @@
 				{#if empty}<EmptyChat rig={chat.rig} agent={chat.agent} {project} {branch} note={lasting} files={!!ownProject} />
 				{:else if lasting}<p class="lasting">{lasting}</p>{/if}
 				{#if thread && earlier?.sessions.length}
-					<EarlierSessions {device} threadId={thread.id} sessions={earlier.sessions} next={{ agent: chat.agent, began: earlier.began }} reports={placed} active={active && !selected} />
+					<EarlierSessions {device} threadId={thread.id} sessions={earlier.sessions} continuous={thread.default} next={{ agent: chat.agent, began: earlier.began }} reports={placed} active={active && !selected} />
 				{/if}
 				<Transcript bind:this={transcript} thread={thread?.id} {items} onrendererror={(index, message) => device.send({ type: 'chat.render.error', chatId: chat.id, index, message })} continued={chat.continuedFrom} active={active && !selected} hidden={!active || !!selected} answered={attached ? chat.answeredQuestions : []} changes={attached ? chat.settingChanges : []} reports={attached ? placed.get(session) : []} {choices} activity={chat.activity} agent={chat.agent} resets={codexResets} {onhandoff} onopen={open} onattend={attend} {ondiff} {onkeep} onrewind={capabilities.rewinds ? (index) => run('rewind', index) : undefined} {restorable} {made} {chats} {onchat} {onsource} {onartifact} onrestore={capabilities.rewinds ? undefined : (index) => run('rewind', index)} onfork={!branching || chat.locationError || chat.recovery ? undefined : live && attached && continuable && target ? (index) => continueWith('', [], index) : live && attached && capabilities.forks ? (index) => device.send({ type: 'chat.fork', chatId: chat.id, index }) : undefined} onexpand={chat.dormant ? undefined : (index) => device.send({ type: 'chat.expand', chatId: chat.id, index })} />
 				<Unread unread={chat.unread ?? []} sent={summary.sent} {agent} />
@@ -743,6 +750,7 @@
 				<Button round aria-label="Jump to latest" tip="Jump to latest" onclick={jumpToLatest}><ArrowDown /></Button>
 			</div>
 		{/if}
+		{#if thread?.continuityProblem}<InlineWarning role="status">{thread.continuityProblem}</InlineWarning>{/if}
 		{#if unsent}<InlineWarning role="alert">{unsent}</InlineWarning>{/if}
 		{#if chat.locationError}
 			<InlineWarning role="alert">{chat.locationError}</InlineWarning>
@@ -796,7 +804,7 @@
 					<InlineWarning>No checkout of this repository could be verified.</InlineWarning>
 				{/if}
 			{:else if !continuable || !onnewsession}
-				<ChatComposer bind:this={composer} {device} {chat} {divert} {history} {shelling} {shell} {live} {request} {capabilities} sidePending={attachment.side.thread.some(({ state }) => state === 'asking')} {settings} ready={resumable ? !!options : capabilities.ready} {choices} {branches} {focused} rigPicker={picker} onreach={reach} onrun={run} oncontinue={continuable && target ? continueWith : undefined} />
+				<ChatComposer bind:this={composer} general={thread?.default} {device} {chat} {history} {shelling} {shell} {live} {request} {capabilities} sidePending={attachment.side.thread.some(({ state }) => state === 'asking')} {settings} ready={resumable ? !!options : capabilities.ready} {choices} {branches} {focused} rigPicker={picker} onreach={reach} onrun={run} oncontinue={continuable && target ? continueWith : undefined} />
 			{/if}
 		{:else}
 			<div class="subagent"><span>Subagent</span><Button onclick={() => onopen([])}>Back to Main</Button></div>
@@ -834,6 +842,8 @@
 
 <style>
 	.handoffs { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-4); border-bottom: var(--border-width) solid var(--border); font-size: var(--font-size-sm); }
+	.handoffs :global(button) { max-width: 100%; }
+	.origin { overflow: hidden; text-overflow: ellipsis; }
 	.subagent { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); font-size: var(--font-size-sm); }
 	.subagent span, .failure { color: var(--muted-fg); }
 	.destination { overflow-wrap: anywhere; color: var(--muted-fg); font-size: var(--font-size-sm); }

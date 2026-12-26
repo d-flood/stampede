@@ -37,17 +37,16 @@
 	import Terminal from '~icons/ph/terminal';
 	import X from '~icons/ph/x';
 
-	let { device, chat, live, request, capabilities, sidePending = false, settings, ready, choices, rigPicker, branches, history, shelling, shell, focused = false, divert, onreach, onrun, oncontinue }: {
+	let { device, chat, general = false, live, request, capabilities, sidePending = false, settings, ready, choices, rigPicker, branches, history, shelling, shell, focused = false, onreach, onrun, oncontinue }: {
 		device: Device;
 		chat: Chat;
+		general?: boolean;
 		live: boolean;
 		shell?: string;
 		branches: { label: string; icon: Component; disabled: boolean; onselect(): void }[];
 		history: string[];
 		shelling: boolean;
 		focused?: boolean;
-		/** Whether the user must first settle where a Thread acts. Runs `proceed` once they have. */
-		divert?(proceed: () => void): boolean;
 		request?: Request;
 		capabilities: Capabilities;
 		sidePending?: boolean;
@@ -148,7 +147,6 @@
 
 	function send(text: string, queue: boolean, confirmed = false) {
 		if (chat.locationError || !live || reading || (!text.trim() && !images.length)) return false;
-		if (divert?.(() => send(text, queue, confirmed) && composer.clear())) return false;
 		refused = false;
 		const question = sideQuestion(text);
 		if (question !== undefined) return ask(question, confirmed);
@@ -175,6 +173,10 @@
 			return true;
 		}
 		const typed = text.trim().match(/^\/(\w+)/)?.[1];
+		if (general && typed && ['clear', 'reset', 'new', 'compact'].includes(typed)) {
+			error = 'General manages its own context. Start a new Thread for a separate conversation.';
+			return false;
+		}
 		if (typed && ['clear', 'reset', 'new'].includes(typed) && !capabilities.commands.some(({ name }) => name === typed)) {
 			error = `/${typed} isn't available here. Open a new Chat instead.`;
 			return false;
@@ -201,7 +203,6 @@
 
 	function ask(question: string, confirmed = false, again = false) {
 		if (chat.locationError || !live || (reading && !again) || !question) return false;
-		if (divert?.(() => ask(question, confirmed, again) && !again && composer.clear())) return false;
 		if (!capabilities.sideQuestions) { error = continuing ? 'This Session can’t answer Side questions.' : 'Send a message before asking a Side question.'; return false; }
 		if (images.length && !again) { error = 'Remove images before asking a Side question.'; return false; }
 		if (sidePending) { error = ''; refused = true; return false; }
@@ -219,7 +220,7 @@
 
 	function confirmsCold(text: string, queue: boolean, confirmed: boolean, side = false, again = false) {
 		const lapse = chat.context?.cache && warmth(chat.context.cache);
-		if (confirmed || working || !cold(lapse) || chat.context!.used < 100_000) return false;
+		if (general || confirmed || working || !cold(lapse) || chat.context!.used < 100_000) return false;
 		confirming = { text, queue, side, again, probably: lapse === 'probably-cold' };
 		return true;
 	}
@@ -297,7 +298,7 @@
 {/snippet}
 
 <Activity status={chat.status} activity={chat.activity} {shell} compute={chat.compute?.findLast(computing)} composer />
-<Composer bind:this={composer} bind:card id={chat.id} draft={chat.draft} {focused} placeholder={request ? `Or tell ${agent} what to do instead…` : continuing ? 'Message to continue in a new Chat' : chat.dormant && chat.agentSession ? 'Message to resume this Session' : `Message ${agent}`} {history} code={(text) => text.trimStart().startsWith('!')} mark={(text) => command(text)?.token.length ?? 0} footer={phone ? meta : undefined} onsend={(text) => send(text, false)} onkeydown={keydown} onpaste={paste}>
+<Composer bind:this={composer} bind:card id={chat.id} draft={chat.draft} {focused} placeholder={request ? `Or tell ${agent} what to do instead…` : continuing ? 'Message to continue in a new Chat' : general ? 'Message Home' : chat.dormant && chat.agentSession ? 'Message to resume this Session' : `Message ${agent}`} {history} code={(text) => text.trimStart().startsWith('!')} mark={(text) => command(text)?.token.length ?? 0} footer={phone ? meta : undefined} onsend={(text) => send(text, false)} onkeydown={keydown} onpaste={paste}>
 	{#snippet border(text: string)}
 		{@const known = chat.status === 'done' && !continuing && !shell && !slash?.isOpen() && !files?.isOpen() ? command(text) : undefined}
 		{#if chat.status === 'waiting'}

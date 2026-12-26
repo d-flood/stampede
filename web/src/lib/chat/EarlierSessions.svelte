@@ -14,10 +14,11 @@
 	type Next = { agent: Agent; began?: Began };
 	type Loaded = { start: number; items: Item[]; answered: AnsweredQuestions[] };
 
-	let { device, threadId, sessions, next, reports, active }: {
+	let { device, threadId, sessions, continuous = false, next, reports, active }: {
 		device: Device;
 		threadId: string;
 		sessions: Link[];
+		continuous?: boolean;
 		/** The Session that follows `sessions`, if one does. */
 		next?: Next;
 		/** What Automations left in each Session, by its `sessionKey`. */
@@ -92,7 +93,7 @@
 				<div class="missing"><Loading label="Loading earlier messages…" /></div>
 			{/if}
 		</section>
-		{#if next}
+		{#if next && !continuous}
 			<div class="boundary">
 				<h3>New {agentNames[next.agent]} Session</h3>
 				<p>{next.began === 'handoff' ? 'It got only the Handoff below. The messages above are history.' : next.began === 'clean' ? 'It started clean. The messages above are history.' : 'The messages above are history.'}</p>

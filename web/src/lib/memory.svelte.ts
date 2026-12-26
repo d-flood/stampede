@@ -1,4 +1,3 @@
-import { nameOf } from '#lib/assistants.svelte.ts';
 import { json, RequestError } from '#lib/files.svelte.ts';
 
 export type Role = 'soul' | 'user' | 'agents';
@@ -111,7 +110,7 @@ export type Consolidation = Partial<Consent> & {
 /** An unsaved correction, and what the text it corrects said when it began. */
 export type Draft = { text: string; was: string };
 
-export const memoryView = $state<{ open: boolean; id?: string; /** Home's, without one. */ assistant?: string }>({ open: false });
+export const memoryView = $state<{ open: boolean; id?: string }>({ open: false });
 
 let current = $state.raw<Meaning>();
 export const meaning = () => current;
@@ -120,21 +119,17 @@ export function updateMeaning(next?: Meaning) {
 	current = next;
 }
 
-/** An Assistant's own data at a route that otherwise gives Home's. */
-export const of = (route: string, assistant?: string) => (assistant ? `${route}?assistant=${assistant}` : route);
-
-export function openMemory(assistant?: string, id?: string) {
-	memoryView.assistant = assistant;
+export function openMemory(id?: string) {
 	memoryView.id = id;
 	memoryView.open = true;
 }
 
-export async function known(assistant?: string): Promise<Known> {
-	return json(await fetch(of('/api/home/memory', assistant)));
+export async function known(): Promise<Known> {
+	return json(await fetch('/api/home/memory'));
 }
 
-export async function consolidation(assistant?: string): Promise<Consolidation> {
-	return json(await fetch(of('/api/home/memory/consolidation', assistant)));
+export async function consolidation(): Promise<Consolidation> {
+	return json(await fetch('/api/home/memory/consolidation'));
 }
 
 export async function standing(id: string): Promise<Standing> {
@@ -156,26 +151,26 @@ export type Action = { action: 'correct'; content: string } | { action: 'pin'; p
 export const change = (id: string, revision: number, action: Action) => send('POST', `memory/facts/${id}`, { ...action, revision });
 
 /** Replaces one of an Assistant's files, along with the outside edit on screen if there is one. */
-export const write = (assistant: string | undefined, { role, revision, outside }: Document, content: string) => send('PUT', of(`identity/${role}`, assistant), { content, revision, outside: outside?.digest });
+export const write = ({ role, revision, outside }: Document, content: string) => send('PUT', `identity/${role}`, { content, revision, outside: outside?.digest });
 
 /** Approves or declines a proposal, as compared with the text on screen. */
 export const decide = (id: string, action: { action: 'approve'; revision: number } | { action: 'decline' }) => send('POST', `identity/proposals/${id}`, action);
 
 /** Takes over an edit of MEMORY.md, or puts Stampede's version back. */
-export const reconcile = (assistant: string | undefined, digest: string, taught: number, adopt: boolean) => send('POST', of('memory/file', assistant), { digest, taught, adopt });
+export const reconcile = (digest: string, taught: number, adopt: boolean) => send('POST', 'memory/file', { digest, taught, adopt });
 
 /** Turns recall by meaning on with the model on screen, downloading it if need be, or off, which removes it. */
 export const recallByMeaning = (model: string | null) => send('PUT', 'memory/meaning', { model });
 
 /** Allows consolidation in place of the consent at `revision`, holds it off, or ends it along with what waits for it. */
-export const consolidate = (assistant: string | undefined, choice: ({ action: 'allow'; revision: number } & Consent) | { action: 'pause' | 'resume' | 'off' }) => send('POST', of('memory/consolidation', assistant), choice);
+export const consolidate = (choice: ({ action: 'allow'; revision: number } & Consent) | { action: 'pause' | 'resume' | 'off' }) => send('POST', 'memory/consolidation', choice);
 
 /** Takes over a suggestion in place of the memory on screen, or drops it. */
 export const settleSuggestion = ({ memory, revision, suggested }: Suggestion, accept: boolean) => send('POST', `memory/suggestions/${memory}`, { revision, suggested, accept });
 
-export function exportMemory(assistant?: string) {
+export function exportMemory() {
 	const link = document.createElement('a');
-	link.href = of('/api/home/memory/export', assistant);
-	link.download = `${nameOf(assistant).toLowerCase()}-memory.md`;
+	link.href = '/api/home/memory/export';
+	link.download = 'home-memory.md';
 	link.click();
 }

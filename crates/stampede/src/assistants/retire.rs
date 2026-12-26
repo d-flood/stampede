@@ -6,8 +6,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use tokio::sync::MutexGuard;
 
-use super::{Assistant, Assistants, Thread, briefing, commit, directions::withdraw, linked::State, now, target};
-use crate::chats::sessions::{Proof, SessionKey};
+use super::{Assistant, Assistants, Thread, commit, directions::withdraw, linked::State, now};
+use crate::chats::sessions::SessionKey;
 
 /// A removed Thread keeps its row, so that what it started and the memories heard in it can still name it.
 pub(super) const TABLES: &str = "ALTER TABLE threads ADD COLUMN removed INTEGER;";
@@ -32,39 +32,31 @@ pub struct Keeper {
     title: String,
     removed: bool,
     pub assistant: String,
-    project: Option<String>,
     enabled: bool,
 }
 
 impl Keeper {
     fn parted(self) -> Option<String> {
         if self.removed { return Some(format!("You removed the Thread “{}”.", self.title)); }
-        (!self.enabled).then(|| off(self.project.as_deref()))
+        (!self.enabled).then(|| "Home is turned off.".to_owned())
     }
-}
-
-fn off(project: Option<&str>) -> String {
-    project.map_or("Home is turned off.".to_owned(), |path| format!("The {} assistant is turned off.", briefing::name(path)))
 }
 
 /// Finds whose a Thread, its Chat or Session, or one of its Linked Chats is.
 pub fn keeper(db: &Connection, id: &str, session: Option<&SessionKey>) -> rusqlite::Result<Option<Keeper>> {
     db.prepare_cached("
-        SELECT t.id, t.title, t.removed IS NOT NULL, a.id, a.project, a.enabled FROM threads t JOIN assistants a ON a.id = t.assistant
+        SELECT t.id, t.title, t.removed IS NOT NULL, a.id, a.enabled FROM threads t JOIN assistants a ON a.id = t.assistant
         WHERE t.id = ?1 OR t.chat = ?1 OR t.id = (SELECT thread FROM linked_chats WHERE id = ?1)
             OR t.id = (SELECT thread FROM sessions WHERE agent = ?2 AND store = ?3 AND session_id = ?4)")?
         .query_row(params![id, session.map(|key| key.agent.name()), session.map(|key| &key.store), session.map(|key| &key.session_id)],
-            |row| Ok(Keeper { thread: row.get(0)?, title: row.get(1)?, removed: row.get(2)?, assistant: row.get(3)?, project: row.get(4)?, enabled: row.get(5)? })).optional()
+            |row| Ok(Keeper { thread: row.get(0)?, title: row.get(1)?, removed: row.get(2)?, assistant: row.get(3)?, enabled: row.get(4)? })).optional()
 }
 
 /// An Assistant the user turned off.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Disabled {
     pub id: String,
-    #[serde(skip)]
-    pub scope: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
+
 }
 
 #[derive(Serialize)]
@@ -120,11 +112,11 @@ impl Assistants {
 
     /// Why an Assistant may do nothing, if the user turned it off.
     pub fn off(&self, assistant: &str) -> Option<String> {
-        self.disabled().iter().find(|disabled| disabled.id == assistant).map(|disabled| off(disabled.project.as_deref()))
+        self.disabled().iter().find(|disabled| disabled.id == assistant).map(|_| "Home is turned off.".to_owned())
     }
 
     pub fn disabled(&self) -> Vec<Disabled> {
-        self.consult(|db| db.prepare_cached("SELECT id, scope, project FROM assistants WHERE enabled = 0 ORDER BY created")?.query_map([], |row| Ok(Disabled { id: row.get(0)?, scope: row.get(1)?, project: row.get(2)? }))?.collect::<rusqlite::Result<Vec<_>>>())
+        self.consult(|db| db.prepare_cached("SELECT id FROM assistants WHERE enabled = 0 AND scope = 'home'")?.query_map([], |row| Ok(Disabled { id: row.get(0)? }))?.collect::<rusqlite::Result<Vec<_>>>())
             .unwrap_or_else(|error| { eprintln!("cannot read Assistants: {error}"); Vec::new() })
     }
 
@@ -134,7 +126,7 @@ impl Assistants {
 
     /// Commits `change` within the caller's own transaction, as `write` does. It must not consult this again.
     pub fn commit<T, E: From<rusqlite::Error>>(&self, change: impl FnOnce(&Transaction) -> Result<T, E>) -> Result<T, E> {
-        commit(&self.db, &self.changed, self.host(), change)
+        commit(&self.db, &self.changed, change)
     }
 
     pub fn leaving(&self, retiring: &Retiring) -> Result<Leaving, &'static str> {
@@ -168,7 +160,7 @@ impl Assistants {
             }
         }
         Ok(Losses {
-            name: if whole { assistant.called() } else { threads[0].title.clone() }, chats, linked, directions: directions.into_values().collect(),
+            name: if whole { "Home".to_owned() } else { threads[0].title.clone() }, chats, linked, directions: directions.into_values().collect(),
             summaries: threads.iter().map(|thread| thread.summaries.len()).sum(),
             facts: if whole { db.query_row("SELECT COUNT(*) FROM facts WHERE assistant = ? AND status = 'active'", [&assistant.id], |row| row.get(0))? }
                 else { db.query_row("SELECT COUNT(DISTINCT e.fact) FROM fact_evidence e JOIN facts f ON f.id = e.fact WHERE e.thread = ? AND f.status = 'active'", [&threads[0].id], |row| row.get(0))? },
@@ -204,11 +196,6 @@ impl Assistants {
         Ok(found)
     }
 
-    /// Gives the disabled assistant of a Project, if that is what it has.
-    pub(super) fn away(&self, proof: &Proof) -> Option<String> {
-        let scopes = target::scopes(proof);
-        self.disabled().into_iter().find(|disabled| scopes.contains(&disabled.scope)).map(|disabled| disabled.id)
-    }
 }
 
 /// Ends all that depends on what is leaving, and keeps the rest.

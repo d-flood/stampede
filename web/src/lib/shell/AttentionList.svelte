@@ -56,11 +56,9 @@
 		onfile?(projectId: string, path: string, cursor?: Cursor): boolean;
 		/** Reports the Chat a Peek shows, or none once it closes. */
 		onpeek?(chat?: ChatSummary): void;
-		/** Whether the user must first settle where the Thread a Chat holds acts. Runs `proceed` once they have. */
-		divert?(chatId: string, proceed: () => void): boolean;
 	};
 
-	let { rail, items, chats, projects, projectRow, labels, tiles, epics, status, transcript, device, shown, sheet, visible = true, onattend, onpeek, onfile, divert }: Props = $props();
+	let { rail, items, chats, projects, projectRow, labels, tiles, epics, status, transcript, device, shown, sheet, visible = true, onattend, onpeek, onfile }: Props = $props();
 
 	let region = $state<HTMLElement>();
 	let now = $state(Date.now());
@@ -470,7 +468,6 @@
 			lead={row.tile ? worktree : undefined}
 			onopen={() => attend(row)}
 			onclose={unpeek}
-			divert={(proceed) => !!divert?.(peekedChat.id, proceed)}
 			onfile={(path, cursor) => {
 				if (peekedChat && !peekedChat.locationError && onfile?.(ownerKey(peekedChat), path, cursor)) peeking = undefined;
 			}}

@@ -1,4 +1,4 @@
-import type { Assistant, Disabled } from '#lib/assistants.svelte.ts';
+import type { Assistant, Disabled, ProjectLinks } from '#lib/assistants.svelte.ts';
 import type { Attention } from '#lib/attention.ts';
 import type { Listed } from '#lib/automations.svelte.ts';
 import type { CopyTask } from '#lib/chat/copies.ts';
@@ -290,7 +290,7 @@ export type Search = {
 };
 
 export type ServerMessage =
-	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; projects?: Project[]; terminals: Terminal[]; chats: Chat[]; assistants?: Assistant[]; disabledAssistants?: Disabled[]; automations?: Listed; cloudRecovery?: CloudRecovery | null; terminalNotice?: boolean }
+	| { type: 'hello'; host: HostInfo; version: string; buildId: string; released: boolean; bundled?: boolean; projects?: Project[]; terminals: Terminal[]; chats: Chat[]; assistants?: Assistant[]; projectLinks?: ProjectLinks[]; disabledAssistants?: Disabled[]; automations?: Listed; cloudRecovery?: CloudRecovery | null; terminalNotice?: boolean }
 	| { type: 'terminal.created'; terminal: Terminal }
 	| { type: 'terminal.create.error'; projectId?: string; error: string }
 	| { type: 'toolkit.changed'; agents: ToolkitAgent[] }
@@ -309,7 +309,7 @@ export type ServerMessage =
 	| { type: 'chat.moved'; chatId: string; chat: Chat }
 	| { type: 'chat.move.error'; chatId: string; error: string }
 	| { type: 'chats.changed'; projectId?: string; assistantId?: string; drawer?: true; chats: Chat[] }
-	| { type: 'assistants.changed'; assistants: Assistant[]; disabled?: Disabled[] }
+	| { type: 'assistants.changed'; assistants: Assistant[]; projectLinks?: ProjectLinks[]; disabled?: Disabled[] }
 	| { type: 'automations.changed'; listed: Listed }
 	| { type: 'assistant.error'; assistantId?: string | null; error: string }
 	| { type: 'thread.created'; assistantId: string; threadId: string }
@@ -385,9 +385,9 @@ export type ClientMessage =
 	| { type: 'terminal.detach'; channel: number }
 	| { type: 'chat.create'; projectId: string; rig: string }
 	| { type: 'chat.create'; owner: 'drawer'; rig: string }
-	| { type: 'assistant.enable'; rig: string; /** The Project it is for, instead of Home. */ projectId?: string }
+	| { type: 'assistant.enable'; rig: string }
 	| { type: 'assistant.rig'; assistantId: string; rig: string; revision: number }
-	| { type: 'thread.create'; assistantId: string; title: string; temporary?: boolean; /** The checkout it works in, unless it is Home's. */ projectId?: string }
+	| { type: 'thread.create'; assistantId: string; title: string; rig?: string; temporary?: boolean }
 	| { type: 'thread.open'; threadId: string }
 	/** Replaces the Chat the Thread has, `chatId`, with one in a new Session that gets only `handoff`. */
 	| { type: 'thread.renew'; threadId: string; chatId?: string; rig: string; handoff?: string }

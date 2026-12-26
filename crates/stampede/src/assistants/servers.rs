@@ -511,12 +511,12 @@ async fn answer(state: &AppState, chat: Chat, arguments: Value) -> Result<Value,
     if arguments.to_string().len() > ARGUMENTS_BYTES { return Err("Those arguments are over 64 KiB.".to_owned()); }
     let assistants = &state.assistants;
     let Owner::Assistant(owner) = &chat.owner else { return Err(integrations::UNKNOWN.to_owned()) };
-    let (home, thread) = assistants.holding(&chat.id).filter(|(home, _)| home.id == *owner).ok_or(scope::UNHELD)?;
+    let (home, _) = assistants.holding(&chat.id).filter(|(home, _)| home.id == *owner).ok_or(scope::UNHELD)?;
     let integration = assistants.integration(&home.id, &asked.integration).map_err(|error| error.to_string())?.ok_or(integrations::UNKNOWN)?;
     let active = integration.active.clone().ok_or("The user hasn't approved that integration, so it can't be used.")?;
     if !matches!(active.material, Material::Server { .. }) { return Err("Only an MCP server has tools to call.".to_owned()); }
     if assistants.intact(&integration, &active).is_none() { return Err(ALTERED.to_owned()); }
-    let allowed = || assistants.steady(&thread).and_then(|()| assistants.forbidden(&integration, &active, &asked.tool).map_or(Ok(()), Err));
+    let allowed = || assistants.forbidden(&integration, &active, &asked.tool).map_or(Ok(()), Err);
     let unusable = |fault: &Fault| {
         let caution = if fault.uncertain { " It may have acted on this call all the same, so check before repeating it." } else { "" };
         format!("{} can't be used right now: {}{caution} Carry on with whatever doesn't need it, and `offer` its card so the user can repair it.", active.name, fault.reason)

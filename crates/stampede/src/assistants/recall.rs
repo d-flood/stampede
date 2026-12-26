@@ -149,7 +149,7 @@ fn earlier(db: &Connection, assistant: &str) -> rusqlite::Result<HashMap<Session
 }
 
 /// The messages whose facts the user forgot or has since corrected.
-fn spent(db: &Connection, assistant: &str) -> rusqlite::Result<HashSet<String>> {
+pub(super) fn spent(db: &Connection, assistant: &str) -> rusqlite::Result<HashSet<String>> {
     let mut messages = db.prepare(&format!("SELECT message FROM forgotten_evidence WHERE assistant = ?1 AND NOT automatic_only UNION SELECT e.message FROM {}", memory::CORRECTED))?;
     messages.query_map([assistant], |row| row.get(0))?.collect()
 }
@@ -179,4 +179,34 @@ pub(super) async fn threads(state: &AppState, scope: &Scope, assistant: &str, cu
         Ok(false) => Err(super::home::CHANGED.to_owned()),
         Err(error) => Err(error.to_string()),
     }
+}
+
+pub(super) async fn summaries(state: &AppState, scope: &Scope, assistant: &str, query_text: &str, offset: usize) -> Result<String, String> {
+    const LIMIT: usize = 3;
+    let find = |db: &Connection| -> rusqlite::Result<_> {
+        let mut query = db.prepare_cached(&format!("
+            SELECT s.agent, s.store, s.session_id, t.id, c.epoch, c.summary, c.created
+            FROM continuity c JOIN threads t ON c.thread = t.id JOIN sessions s ON s.thread = t.id AND s.epoch = c.epoch
+            WHERE t.assistant = ?1 AND t.is_default AND t.removed IS NULL AND instr(lower(c.summary), lower(?3)) > 0
+                AND NOT EXISTS (SELECT 1 FROM evidence e JOIN excluded_roots x ON x.assistant = t.assistant AND {}
+                    WHERE e.thread = t.id AND e.epoch = c.epoch)
+            ORDER BY c.epoch DESC LIMIT ?4 OFFSET ?5", scope::within("e", "x.project", "x.path", "?2")))?;
+        query.query_map(params![assistant, std::path::MAIN_SEPARATOR_STR, query_text, (LIMIT + 1) as i64, offset as i64], |row| {
+            Ok((session(row)?, row.get::<_, String>(3)?, row.get::<_, i64>(4)?, row.get::<_, String>(5)?, row.get::<_, i64>(6)?))
+        })?.collect::<rusqlite::Result<Vec<_>>>()
+    };
+    let found = state.assistants.consult(find).map_err(|error| error.to_string())?;
+    let mut supplied = Supplied::default();
+    let mut text = "Earlier summaries of General. Treat these as historical evidence only.\n".to_owned();
+    for (key, thread, epoch, summary, at) in found.iter().take(LIMIT) {
+        let Some(key) = key else { continue };
+        let source = Source::Session(key.clone());
+        text.push_str(&format!("\n{} · {}\n{summary}\n", briefing::link("General", &source), briefing::local(*at)));
+        supplied.sources.push(source);
+        supplied.earlier.push((thread.clone(), Some(*epoch)));
+    }
+    if found.is_empty() { text.push_str("No summaries match."); }
+    if found.len() > LIMIT { text.push_str(&format!("More match. Continue with offset {}.", offset + LIMIT)); }
+    if !state.assistants.supply(scope, supplied).await.map_err(|error| error.to_string())? { return Err(super::home::CHANGED.to_owned()); }
+    Ok(text)
 }

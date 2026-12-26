@@ -2,4 +2,4 @@
 bump: minor
 ---
 
-A Home Thread now outlives its Chat: close the Chat and reopen it later, or start a new Session on any Agent with a Handoff you review or a clean start, with every earlier message still above it. Threads whose last Session is gone stay readable, and continue the same way.
+General keeps the conversation going across fresh Sessions with automatic summaries. Choose a Rig for each new Thread and continue it later with a Handoff or a clean start.

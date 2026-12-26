@@ -65,7 +65,7 @@ async fn two_devices_share_one_home_whose_threads_keep_their_own_chats() {
     let general_chat = bound(&mut laptop, &general).await;
     assert_eq!(bound(&mut phone, &general).await, general_chat);
 
-    control(&mut phone, json!({ "type": "thread.create", "assistantId": home["id"], "title": " Taxes " })).await;
+    control(&mut phone, json!({ "type": "thread.create", "assistantId": home["id"], "title": " Taxes ", "rig": "quiz" })).await;
     let taxes = next_control(&mut phone, "thread.created").await["threadId"].clone();
     control(&mut phone, json!({ "type": "thread.open", "threadId": taxes })).await;
     let taxes_chat = bound(&mut phone, &taxes).await;
@@ -79,7 +79,7 @@ async fn two_devices_share_one_home_whose_threads_keep_their_own_chats() {
     turn(&mut laptop, &general_chat, PLAN).await;
 
     for revision in [&home["revision"], &home["revision"]] {
-        control(&mut phone, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": "quiz", "revision": revision })).await;
+        control(&mut phone, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": "claude", "revision": revision })).await;
     }
     assert_eq!(next_control(&mut phone, "assistant.error").await["error"], "Another Device already changed this Rig.");
     turn(&mut phone, &taxes_chat, GREET).await;
@@ -108,6 +108,120 @@ async fn two_devices_share_one_home_whose_threads_keep_their_own_chats() {
     let (_, hello) = connect(server.port, "tablet").await;
     let chat = hello["chats"].as_array().unwrap().iter().find(|chat| chat["id"] == reopened).unwrap();
     assert_eq!((&chat["agentSession"], &chat["dormant"]), (&json!(SESSION), &json!(true)));
+
+    close_chat(&mut laptop, server.root.path(), &taxes_chat).await;
+    close_chat(&mut laptop, server.root.path(), &reopened).await;
+    fs::write(server.root.path().join("config.toml"), CODEX).unwrap();
+    next_control(&mut laptop, "config.changed").await;
+    control(&mut laptop, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": "codex", "revision": hello["assistants"][0]["revision"] })).await;
+    changed(&mut laptop, |home| home["defaultRig"] == "codex").await;
+    let fresh = held(&mut laptop, &general).await;
+    let (_, hello) = connect(server.port, "tablet").await;
+    let chat = hello["chats"].as_array().unwrap().iter().find(|chat| chat["id"] == fresh).unwrap();
+    assert_eq!((&chat["rig"], &chat["dormant"], &chat["agentSession"]), (&json!("codex"), &json!(true), &Value::Null));
+    assert_eq!(earlier(&mut laptop, &general, &hello["assistants"][0]["threads"][0]["sessions"][0]["key"]).await[0], PLAN);
+}
+
+#[tokio::test]
+async fn general_rolls_only_while_idle_and_carries_a_bounded_summary_across_rigs() {
+    const START: &str = "What is the plan for the orchards?";
+    const SUMMARY: &str = "We chose the west slope for the orchard. Next decide on irrigation.";
+    let answer = "Apple trees. ".repeat(4_000);
+    let clock = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+    let mut server = Server::with_prepared_root("general", Vec::new(), |root| {
+        let rig = |name: &str| format!("[[rig]]\nname = '{name}'\nagent = 'claude-code'\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{0}/{name}.jsonl', STAMPEDE_FAKE_RECEIVED = '{0}/{name}.received', STAMPEDE_FAKE_GATES = '{0}', STAMPEDE_FAKE_SUMMARY = '{0}/answer' }}\n", root.display());
+        fs::write(root.join("config.toml"), rig("first") + &rig("next")).unwrap();
+        let long = |session, prompt, more: &[&str]| {
+            let mut exchanges = vec![(prompt, answer.as_str())];
+            exchanges.extend(more.iter().map(|prompt| (*prompt, "Okay.")));
+            let mut entries = said(session, &exchanges);
+            let end = entries.pop().unwrap();
+            let messages = entries.split_off(5);
+            entries.pop();
+            entries.extend([
+                json!({ "type": "message_start", "message": { "id": "reply" } }),
+                json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": answer } }),
+                json!({ "type": "content_block_stop", "index": 0 }),
+            ].map(|event| json!({ "stdout": { "type": "stream_event", "event": event } })));
+            for (i, pair) in messages.chunks_exact(2).enumerate() {
+                if i > 0 { entries.push(json!({ "stdin": { "type": "user" } })); }
+                entries.extend_from_slice(pair);
+                entries.push(end.clone());
+            }
+            entries
+        };
+        write_fixture(&root.join("first.jsonl"), &long("orchard", START, &["Wait for the survey."]));
+        write_fixture(&root.join("next.jsonl"), &long("irrigation", "What is next?", &["Go on.", "Order the pipes."]));
+        fs::write(root.join("answer"), SUMMARY).unwrap();
+        set_clock(root, clock);
+    }).await;
+    let root = server.root.path().to_owned();
+    let (mut socket, _) = connect(server.port, "laptop").await;
+    control(&mut socket, json!({ "type": "assistant.enable", "rig": "first" })).await;
+    let home = changed(&mut socket, |_| true).await;
+    let general = home["threads"][0]["id"].clone();
+    let chat = held(&mut socket, &general).await;
+    turn(&mut socket, &chat, START).await;
+    control(&mut socket, json!({ "type": "thread.renew", "threadId": general, "chatId": chat, "rig": "next" })).await;
+    assert!(next_control(&mut socket, "thread.renew.error").await["error"].as_str().unwrap().contains("General"));
+    set_clock(&root, clock + 11 * MINUTE);
+    reached(&root, "summary").await;
+    set_clock(&root, clock);
+    turn(&mut socket, &chat, "Wait for the survey.").await;
+    fs::remove_file(root.join("summary")).unwrap();
+    let sent = received(root.join("first.received").to_str().unwrap());
+    assert_eq!(sent.len(), 3);
+    assert!(sent[1].contains(START) && sent[1].len() < 30_000);
+    assert_eq!(sent[2], "Wait for the survey.");
+    assert_eq!(connect(server.port, "phone").await.1["chats"][0]["agentSession"], "orchard");
+
+    control(&mut socket, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": "next", "revision": home["revision"] })).await;
+    reached(&root, "summary").await;
+    assert!(received(root.join("first.received").to_str().unwrap()).last().unwrap().contains("Wait for the survey."));
+    fs::remove_file(root.join("summary")).unwrap();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let current = next_control(&mut socket, "chats.changed").await["chats"][0].clone();
+            if current["rig"] == "next" {
+                assert_eq!((&current["id"], &current["dormant"], &current["agentSession"]), (&json!(chat), &json!(true), &Value::Null));
+                break;
+            }
+        }
+    }).await.expect("General did not take the new Rig");
+    assert!(!root.join("next.received").exists());
+    server.restart().await;
+    let (mut socket, hello) = connect(server.port, "phone").await;
+    let key = &hello["assistants"][0]["threads"][0]["sessions"][0]["key"];
+    assert_eq!(earlier(&mut socket, &general, key).await, [START, &answer, "Wait for the survey.", "Okay."]);
+    turn(&mut socket, &chat, "What is next?").await;
+    turn(&mut socket, &chat, "Go on.").await;
+    let sent = received(root.join("next.received").to_str().unwrap());
+    assert!(sent[0].starts_with("What is next?") && sent[0].contains(SUMMARY) && !sent[0].contains("Apple trees"));
+    assert_eq!(sent[1], "Go on.");
+    let result = call(&server, &chat, "home_memory", json!({ "action": "search", "in": "summaries", "query": "irrigation" })).await;
+    assert!(answered(result).contains(SUMMARY));
+    assert_eq!(ask(&server, "GET", "memory", Value::Null).await["facts"], json!([]));
+
+    let fact = saved(call(&server, &chat, "home_memory", json!({ "action": "remember", "text": "Grows pears." })).await);
+    ask(&server, "POST", &format!("memory/facts/{fact}"), json!({ "action": "forget", "revision": 1 })).await;
+    fs::write(root.join("answer"), "").unwrap();
+    set_clock(&root, clock + 11 * MINUTE);
+    reached(&root, "summary").await;
+    let sent = received(root.join("next.received").to_str().unwrap());
+    assert!(sent[2].contains(SUMMARY) && !sent[2].contains("Go on."));
+    fs::remove_file(root.join("summary")).unwrap();
+    changed(&mut socket, |home| home["threads"][0]["continuityProblem"].is_string()).await;
+    assert_eq!(connect(server.port, "laptop").await.1["chats"][0]["agentSession"], "irrigation");
+    fs::write(root.join("answer"), "We chose the west slope. The pipes are ordered.").unwrap();
+    turn(&mut socket, &chat, "Order the pipes.").await;
+    reached(&root, "summary").await;
+    fs::remove_file(root.join("summary")).unwrap();
+    timeout(Duration::from_secs(10), async {
+        while next_control(&mut socket, "chats.changed").await["chats"][0]["dormant"] != true {}
+    }).await.expect("General didn’t start fresh after idle time");
+    let sent = received(root.join("next.received").to_str().unwrap());
+    assert_eq!(sent[3], "Order the pipes.");
+    assert!(sent[4].contains("Order the pipes."));
 }
 
 #[tokio::test]
@@ -168,9 +282,9 @@ env = {{ PATH = "" }}
     let mut server = Server::with_config("assistants-agents", &config).await;
     let (mut socket, _) = connect(server.port, "device").await;
     control(&mut socket, json!({ "type": "assistant.enable", "rig": "first" })).await;
-    let general = changed(&mut socket, |_| true).await["threads"][0]["id"].clone();
-    control(&mut socket, json!({ "type": "thread.open", "threadId": general })).await;
-    let source = bound(&mut socket, &general).await;
+    let thread = named(&mut socket).await;
+    control(&mut socket, json!({ "type": "thread.open", "threadId": thread })).await;
+    let source = bound(&mut socket, &thread).await;
     turn(&mut socket, &source, SECRET).await;
     let before = holding(server.port, 1).await;
 
@@ -182,7 +296,7 @@ env = {{ PATH = "" }}
     fs::remove_file(scratch.path().join("cancelled")).unwrap();
     control(&mut socket, json!({ "type": "chat.handoff", "chatId": source, "rig": "codex" })).await;
     assert_eq!(next_control(&mut socket, "chat.handoff.drafted").await["text"], "Plan a party.");
-    control(&mut socket, json!({ "type": "thread.renew", "threadId": general, "chatId": source, "rig": "broken", "handoff": "Plan a party." })).await;
+    control(&mut socket, json!({ "type": "thread.renew", "threadId": thread, "chatId": source, "rig": "broken", "handoff": "Plan a party." })).await;
     next_control(&mut socket, "thread.renew.error").await;
     let (_, after) = connect(server.port, "observer").await;
     assert_eq!(after["assistants"], before["assistants"], "a cancelled, drafted or failed Handoff changed the Thread");
@@ -190,10 +304,10 @@ env = {{ PATH = "" }}
     assert_eq!(open, [&json!(source)]);
 
     let reviewed = "Plan a garden party for ten.";
-    control(&mut socket, json!({ "type": "thread.renew", "threadId": general, "chatId": source, "rig": "codex", "handoff": reviewed })).await;
-    let sessions = |home: &Value| home["threads"][0]["sessions"].as_array().unwrap().clone();
+    control(&mut socket, json!({ "type": "thread.renew", "threadId": thread, "chatId": source, "rig": "codex", "handoff": reviewed })).await;
+    let sessions = |home: &Value| home["threads"][1]["sessions"].as_array().unwrap().clone();
     let home = changed(&mut socket, |home| sessions(home).len() == 2).await;
-    let codex = home["threads"][0]["chatId"].clone();
+    let codex = home["threads"][1]["chatId"].clone();
     finished(&server, &codex).await;
     let received = fs::read_to_string(server.root.path().join("home/.codex/fake-daemon/received.jsonl")).unwrap();
     let openings: Vec<Value> = received.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).filter(|message| message["method"] == "turn/start").map(|message| message["params"]["input"][0]["text"].clone()).collect();
@@ -202,9 +316,9 @@ env = {{ PATH = "" }}
 
     server.restart().await;
     let (mut socket, _) = connect(server.port, "device").await;
-    control(&mut socket, json!({ "type": "thread.renew", "threadId": general, "chatId": codex, "rig": "last" })).await;
-    let home = changed(&mut socket, |home| home["threads"][0]["began"] == "clean").await;
-    turn(&mut socket, home["threads"][0]["chatId"].as_str().unwrap(), GREET).await;
+    control(&mut socket, json!({ "type": "thread.renew", "threadId": thread, "chatId": codex, "rig": "last" })).await;
+    let home = changed(&mut socket, |home| home["threads"][1]["began"] == "clean").await;
+    turn(&mut socket, home["threads"][1]["chatId"].as_str().unwrap(), GREET).await;
     let received = fs::read_to_string(path("received.jsonl")).unwrap();
     let prompts: Vec<Value> = received.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).filter(|message| message["type"] == "user").map(|message| message["message"]["content"].clone()).collect();
     assert_eq!(prompts, [json!(GREET)]);
@@ -214,7 +328,7 @@ env = {{ PATH = "" }}
     let sessions = sessions(&hello["assistants"][0]);
     let kinds: Vec<_> = sessions.iter().map(|session| (&session["key"]["agent"], &session["began"])).collect();
     assert_eq!(kinds, [(&json!("claude-code"), &Value::Null), (&json!("codex"), &json!("handoff")), (&json!("claude-code"), &json!("clean"))]);
-    assert_eq!(earlier(&mut socket, &general, &sessions[0]["key"]).await, [SECRET, "Noted."]);
+    assert_eq!(earlier(&mut socket, &thread, &sessions[0]["key"]).await, [SECRET, "Noted."]);
 }
 
 #[tokio::test]
@@ -234,9 +348,9 @@ async fn a_closed_thread_stays_readable_and_continues_past_a_lost_session() {
     let mut server = Server::with_config("assistants-lost", &config).await;
     let (mut socket, _) = connect(server.port, "device").await;
     control(&mut socket, json!({ "type": "assistant.enable", "rig": "long" })).await;
-    let general = changed(&mut socket, |_| true).await["threads"][0]["id"].clone();
-    control(&mut socket, json!({ "type": "thread.open", "threadId": general })).await;
-    let first = bound(&mut socket, &general).await;
+    let thread = named(&mut socket).await;
+    control(&mut socket, json!({ "type": "thread.open", "threadId": thread })).await;
+    let first = bound(&mut socket, &thread).await;
     turn(&mut socket, &first, "Prompt 0").await;
 
     server.stop().await;
@@ -255,14 +369,14 @@ async fn a_closed_thread_stays_readable_and_continues_past_a_lost_session() {
     assert!(!fs::read_to_string(&grants).unwrap().contains(&first), "a closed Chat kept its access");
     server.restart().await;
     let (mut socket, _) = connect(server.port, "device").await;
-    control(&mut socket, json!({ "type": "thread.open", "threadId": general })).await;
-    let home = changed(&mut socket, |home| home["threads"][0]["chatId"] != first).await;
+    control(&mut socket, json!({ "type": "thread.open", "threadId": thread })).await;
+    let home = changed(&mut socket, |home| home["threads"][1]["chatId"] != first).await;
     let (_, hello) = connect(server.port, "observer").await;
     let chat = &hello["chats"][0];
     assert_eq!((&chat["agentSession"], &chat["dormant"], &chat["status"]), (&json!("long"), &json!(true), &json!("done")));
-    let key = home["threads"][0]["sessions"][0]["key"].clone();
+    let key = home["threads"][1]["sessions"][0]["key"].clone();
     let whole: Vec<_> = exchanges.iter().flat_map(|(prompt, reply)| [*prompt, *reply]).collect();
-    assert_eq!(earlier(&mut socket, &general, &key).await, whole);
+    assert_eq!(earlier(&mut socket, &thread, &key).await, whole);
     let reopened = chat["id"].as_str().unwrap().to_owned();
     assert!(!leftovers(server.root.path()).iter().any(|process| process.contains(&reopened)), "reading a Thread started its Agent");
 
@@ -281,7 +395,7 @@ async fn a_closed_thread_stays_readable_and_continues_past_a_lost_session() {
 
     drop(other);
     (other, _) = connect(server.port, "other").await;
-    let renew = json!({ "type": "thread.renew", "threadId": general, "chatId": reopened, "rig": "codex", "handoff": "We were counting prompts." });
+    let renew = json!({ "type": "thread.renew", "threadId": thread, "chatId": reopened, "rig": "codex", "handoff": "We were counting prompts." });
     tokio::join!(control(&mut socket, renew.clone()), control(&mut other, renew));
     let (one, two) = tokio::join!(renewal(&mut socket), renewal(&mut other));
     assert_ne!(one, two, "both Devices replaced the Session");
@@ -292,7 +406,7 @@ async fn a_closed_thread_stays_readable_and_continues_past_a_lost_session() {
     finished(&server, &codex).await;
     let shown = attach(&mut socket, codex.as_str().unwrap()).await;
     assert!(!shown.iter().any(|item| item["text"].as_str().is_some_and(|text| text.starts_with("Prompt"))), "{shown:?}");
-    assert_eq!(earlier(&mut socket, &general, &key).await, whole);
+    assert_eq!(earlier(&mut socket, &thread, &key).await, whole);
 }
 
 #[tokio::test]
@@ -353,9 +467,9 @@ async fn home_briefs_from_permitted_projects_and_only_drafts_work_in_them() {
     record(&root.join("home/beta-private"), "private", "Keep this quiet", now - HOUR);
 
     control(&mut socket, json!({ "type": "assistant.enable", "rig": "home" })).await;
-    let general = changed(&mut socket, |_| true).await["threads"][0]["id"].clone();
-    control(&mut socket, json!({ "type": "thread.open", "threadId": general })).await;
-    let home = bound(&mut socket, &general).await;
+    let thread = named(&mut socket).await;
+    control(&mut socket, json!({ "type": "thread.open", "threadId": thread })).await;
+    let home = bound(&mut socket, &thread).await;
     let refused = |result: Value| { assert_eq!(result["isError"], true, "{result}"); result["content"][0]["text"].as_str().unwrap().to_owned() };
     let answered = |result: Value| { assert_eq!(result["isError"], false, "{result}"); result["content"][0]["text"].as_str().unwrap().to_owned() };
     let day = |hours: i64| json!(jiff::Timestamp::from_millisecond(now - hours * HOUR).unwrap().to_string());
@@ -422,7 +536,7 @@ async fn home_briefs_from_permitted_projects_and_only_drafts_work_in_them() {
     assert_eq!((&chat["owner"], &chat["draft"], &chat["status"], &chat["title"]), (&json!({ "project": beta }), &json!("Fix notes.txt, please."), &json!("done"), &Value::Null));
 
     ask(&server, "PUT", &format!("projects/{beta}"), json!({ "excluded": true })).await;
-    let copied = changed(&mut socket, |home| home["excluded"] != json!([])).await["threads"][0]["copied"].clone();
+    let copied = changed(&mut socket, |home| home["excluded"] != json!([])).await["threads"][1]["copied"].clone();
     assert_eq!((&copied[0]["id"], &copied[0]["current"]), (&json!(beta), &json!(true)));
     timeout(Duration::from_secs(20), async {
         while { let message = next(&mut socket).await; message["type"] != "chat.status" || message["chatId"] != home || message["status"] != "done" } {}
@@ -443,8 +557,8 @@ async fn home_briefs_from_permitted_projects_and_only_drafts_work_in_them() {
     assert!(found["results"].as_array().unwrap().iter().any(|found| found["title"] == "Trace the bug"), "{found}");
     turn(&mut socket, one["chatId"].as_str().unwrap(), "Sort the seeds").await;
 
-    control(&mut socket, json!({ "type": "thread.renew", "threadId": general, "chatId": home, "rig": "home" })).await;
-    let copied = changed(&mut socket, |home| home["threads"][0]["began"] == "clean").await["threads"][0]["copied"].clone();
+    control(&mut socket, json!({ "type": "thread.renew", "threadId": thread, "chatId": home, "rig": "home" })).await;
+    let copied = changed(&mut socket, |home| home["threads"][1]["began"] == "clean").await["threads"][1]["copied"].clone();
     assert_eq!((&copied[0]["id"], &copied[0]["current"]), (&json!(beta), &json!(false)));
 }
 
@@ -468,12 +582,12 @@ async fn home_carries_only_what_the_user_approved_and_kept() {
         .filter(|message| message["type"] == "user").map(|message| message["message"]["content"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     let (mut socket, _) = connect(server.port, "device").await;
     control(&mut socket, json!({ "type": "assistant.enable", "rig": "home" })).await;
-    let general = changed(&mut socket, |_| true).await["threads"][0]["id"].clone();
+    let thread = named(&mut socket).await;
     for (role, content) in [("soul", "Dry wit."), ("user", "Prefers metric."), ("agents", "Lists options first.")] {
         ask(&server, "PUT", &format!("identity/{role}"), json!({ "content": content, "revision": 0 })).await;
     }
-    control(&mut socket, json!({ "type": "thread.open", "threadId": general })).await;
-    let chat = bound(&mut socket, &general).await;
+    control(&mut socket, json!({ "type": "thread.open", "threadId": thread })).await;
+    let chat = bound(&mut socket, &thread).await;
     turn(&mut socket, &chat, ASKED).await;
     let prompt = received("home").pop().unwrap();
     assert!(prompt.starts_with(ASKED) && prompt.contains(r#"{"SOUL.md":"Dry wit.","USER.md":"Prefers metric.","AGENTS.md":"Lists options first.","MEMORY.md":[],"more":false}"#), "{prompt}");
@@ -556,9 +670,9 @@ async fn home_carries_only_what_the_user_approved_and_kept() {
     assert!(view["used"].as_u64().unwrap() <= view["limit"].as_u64().unwrap() && facts.iter().any(|fact| fact["core"] == false), "{view}");
     let exported = export(&server).await;
     for index in 0..12 { assert_eq!(exported.matches(&filler(index)).count(), 1, "{exported}"); }
-    assert!(exported.contains(&corrected) && exported.contains("Warm and brief.") && exported.contains("General"), "{exported}");
-    control(&mut socket, json!({ "type": "thread.renew", "threadId": general, "chatId": chat, "rig": "codex", "handoff": "We were gardening." })).await;
-    let codex = changed(&mut socket, |home| home["threads"][0]["began"] == "handoff").await["threads"][0]["chatId"].clone();
+    assert!(exported.contains(&corrected) && exported.contains("Warm and brief.") && exported.contains("Garden"), "{exported}");
+    control(&mut socket, json!({ "type": "thread.renew", "threadId": thread, "chatId": chat, "rig": "codex", "handoff": "We were gardening." })).await;
+    let codex = changed(&mut socket, |home| home["threads"][1]["began"] == "handoff").await["threads"][1]["chatId"].clone();
     finished(&server, &codex).await;
     let given = fs::read_to_string(server.root.path().join("home/.codex/fake-daemon/received.jsonl")).unwrap();
     assert!(given.contains(&corrected) && given.contains("Warm and brief.") && !given.contains("Grows tomatoes."), "{given}");
@@ -643,8 +757,7 @@ async fn corrected_and_forgotten_facts_stay_so_through_replays_and_a_rebuilt_ind
     // Core memory fills up, so a later Thread gets the rest only when a message calls for it.
     for index in 0..8 { saved(call(&server, &chat, "home_memory", json!({ "action": "remember", "text": format!("Fact {index}. {}", "x".repeat(492)), "importance": 3 })).await); }
     let filed = saved(call(&server, &chat, "home_memory", json!({ "action": "remember", "text": "Files taxes in October.", "importance": 1 })).await);
-    control(&mut socket, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": "later", "revision": home["revision"] })).await;
-    control(&mut socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Later" })).await;
+    control(&mut socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Later", "rig": "later" })).await;
     let later = next_control(&mut socket, "thread.created").await["threadId"].clone();
     control(&mut socket, json!({ "type": "thread.open", "threadId": later })).await;
     let other = bound(&mut socket, &later).await;
@@ -741,8 +854,7 @@ async fn memory_consolidation_costs_only_the_turns_allowed_and_never_overrides_t
     assert_eq!(choose(&server, json!({ "action": "allow", "revision": 0, "rig": "gone", "turns": 1, "days": 1 })).await, 409);
     assert_eq!(choose(&server, json!({ "action": "allow", "revision": 0, "rig": "writer", "turns": 0, "days": 1 })).await, 400);
     assert_eq!(choose(&server, json!({ "action": "allow", "revision": 0, "rig": "writer", "turns": 1, "days": 1 })).await, 204);
-    control(&mut socket, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": "aside", "revision": home["revision"] })).await;
-    control(&mut socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Aside", "temporary": true })).await;
+    control(&mut socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Aside", "rig": "aside", "temporary": true })).await;
     let aside = next_control(&mut socket, "thread.created").await["threadId"].clone();
     control(&mut socket, json!({ "type": "thread.open", "threadId": aside })).await;
     let temporary = bound(&mut socket, &aside).await;
@@ -754,7 +866,7 @@ async fn memory_consolidation_costs_only_the_turns_allowed_and_never_overrides_t
     turn(&mut socket, &chat, MOVED).await;
     until(&server, &|view| view["waiting"] == 1).await;
     write_fixture(&root.join("aside.jsonl"), &answers("retiring", 1));
-    control(&mut socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Retiring" })).await;
+    control(&mut socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Retiring", "rig": "aside" })).await;
     let retiring = next_control(&mut socket, "thread.created").await["threadId"].clone();
     let retired = hold(&mut socket, &retiring).await;
     turn(&mut socket, &retired, "I play the harp.").await;
@@ -990,15 +1102,14 @@ async fn a_temporary_thread_and_an_excluded_project_leave_nothing_in_memory() {
         ask(&server, "PUT", &format!("identity/{role}"), json!({ "content": content, "revision": 0 })).await;
     }
     let general = home["threads"][0]["id"].clone();
-    control(&mut socket, json!({ "type": "thread.open", "threadId": general })).await;
-    let ordinary = bound(&mut socket, &general).await;
+    control(&mut socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Garden" })).await;
+    let garden = next_control(&mut socket, "thread.created").await["threadId"].clone();
+    let ordinary = held(&mut socket, &garden).await;
     turn(&mut socket, &ordinary, "I am planning the garden gate.").await;
     saved(call(&server, &ordinary, "home_memory", json!({ "action": "remember", "text": "Has a surprise party in mind." })).await);
 
     let begin = async |socket: &mut Socket, rig: &str, temporary: bool| {
-        let (_, hello) = connect(server.port, "observer").await;
-        control(socket, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": rig, "revision": hello["assistants"][0]["revision"] })).await;
-        control(socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": rig, "temporary": temporary })).await;
+        control(socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": rig, "rig": rig, "temporary": temporary })).await;
         let thread = next_control(socket, "thread.created").await["threadId"].clone();
         control(socket, json!({ "type": "thread.open", "threadId": thread })).await;
         (bound(socket, &thread).await, thread)
@@ -1077,8 +1188,7 @@ async fn a_temporary_thread_and_an_excluded_project_leave_nothing_in_memory() {
         assert!(refused(call(&server, &ordinary, "home_memory", save).await).contains("excluded"));
     }
     let begin = async |socket: &mut Socket| {
-        control(socket, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": "other", "revision": connect(server.port, "observer").await.1["assistants"][0]["revision"] })).await;
-        control(socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Other" })).await;
+        control(socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Other", "rig": "other" })).await;
         let thread = next_control(socket, "thread.created").await["threadId"].clone();
         control(socket, json!({ "type": "thread.open", "threadId": thread })).await;
         bound(socket, &thread).await
@@ -1183,8 +1293,7 @@ async fn recall_by_meaning_only_adds_to_shared_words_and_never_outlives_a_fact()
     assert_eq!((found.len(), &found[0]["memory"], found[0]["from"].as_str().unwrap().starts_with("[General](/?source=")), (7, &json!(car), true));
     assert_eq!(ids(&search(&server, "timber").await), [&*gate]);
 
-    control(&mut socket, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": "later", "revision": home["revision"] })).await;
-    control(&mut socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Later" })).await;
+    control(&mut socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Later", "rig": "later" })).await;
     let later = next_control(&mut socket, "thread.created").await["threadId"].clone();
     control(&mut socket, json!({ "type": "thread.open", "threadId": later })).await;
     let other = bound(&mut socket, &later).await;
@@ -1253,8 +1362,8 @@ async fn standing(socket: &mut Socket, state: &str) -> Value {
 }
 
 #[tokio::test]
-async fn worktrees_share_a_project_assistant_that_clones_folders_and_home_stay_out_of() {
-    let server = Server::with_prepared_root("project-assistant", Vec::new(), |root| {
+async fn home_excludes_worktrees_together_even_inside_another_project() {
+    let server = Server::with_prepared_root("home-exclusions", Vec::new(), |root| {
         fs::write(root.join("config.toml"), CLAUDE).unwrap();
         fs::create_dir(root.join("notes")).unwrap();
     }).await;
@@ -1269,71 +1378,21 @@ async fn worktrees_share_a_project_assistant_that_clones_folders_and_home_stay_o
         control(&mut socket, json!({ "type": "project.open", "path": root.join(path) })).await;
         projects.push(next_control(&mut socket, "project.opened").await["projectId"].clone());
     }
-    let [repo, tree, clone, notes] = &projects[..] else { unreachable!() };
-    let located = async |project: &Value| serde_json::from_str::<Value>(&reqwest::get(format!("http://127.0.0.1:{}/api/projects/{}/assistant", server.port, project.as_str().unwrap())).await.unwrap().text().await.unwrap()).unwrap()["assistant"].clone();
-    assert_eq!(located(repo).await, Value::Null);
-
-    // The Thread each starts with holds its first Chat, by the Project that set it up.
-    let mut chats = Vec::new();
-    for (count, project) in [Value::Null, repo.clone(), clone.clone(), notes.clone()].into_iter().enumerate() {
-        control(&mut socket, json!({ "type": "assistant.enable", "rig": "claude", "projectId": project })).await;
-        let assistants = listing(&mut socket, |assistants| assistants.len() == count + 1).await;
-        let thread = &assistants[count]["threads"][0];
-        assert_eq!(thread["target"]["project"], project);
-        chats.push(held(&mut socket, &thread["id"]).await);
-    }
-    let [home, main, copy, folder] = &chats[..] else { unreachable!() };
-    let shared = located(repo).await;
-    assert_eq!(located(tree).await, shared);
-    assert!(![located(clone).await, located(notes).await].contains(&shared));
-
-    let create = |project: &Value| json!({ "type": "thread.create", "assistantId": shared, "title": "Release", "projectId": project });
-    control(&mut socket, create(clone)).await;
-    assert_eq!(next_control(&mut socket, "assistant.error").await["error"], "That Project isn't a checkout of this assistant's.");
-    control(&mut socket, create(tree)).await;
-    let thread = next_control(&mut socket, "thread.created").await["threadId"].clone();
-    let side = held(&mut socket, &thread).await;
-
-    let remember = |text: &str| json!({ "action": "remember", "text": text });
-    let search = |query: &str, place: &str| json!({ "action": "search", "query": query, "in": place });
-    saved(call(&server, main, "home_memory", remember("Releases ship every Tuesday.")).await);
-    saved(call(&server, home, "home_memory", remember("The dentist is on Tuesday.")).await);
-    for (chat, knows) in [(main, true), (&side, true), (copy, false), (folder, false)] {
-        let found = answered(call(&server, chat, "home_memory", search("Tuesday", "memories")).await);
-        assert_eq!((found.contains("Releases ship"), found.contains("dentist")), (knows, false), "{found}");
-        assert_eq!(refused(call(&server, chat, "home_memory", search("Tuesday", "projects")).await), "Only Home can look at what other assistants know.");
-    }
-    let listed = answered(look(&server, &side, json!({ "action": "projects" })).await);
-    assert_eq!([repo, tree, clone, notes].map(|project| listed.contains(project.as_str().unwrap())), [true, true, false, false], "{listed}");
-    let draft = |project: &Value| json!({ "action": "draft", "project": project, "title": "Tag it", "text": "Tag the release." });
-    assert!(refused(look(&server, &side, draft(repo)).await).contains("only be for its own target"));
-    let offered = look(&server, &side, draft(tree)).await;
-    let draft_id = offered["structuredContent"]["draft"].as_str().unwrap();
-    let start = json!({ "action": "start", "project": repo, "title": "Fix it", "text": "Fix it.", "rig": "claude" });
-    assert!(refused(call(&server, &side, "linked_chats", start).await).contains("only start Linked Chats in its own target"));
-    let watch = |when: Value| json!({ "action": "propose", "message": "Look", "when": when });
-    let waits = |project: &Value| watch(json!({ "event": "chat_waiting", "project": project }));
-    assert_eq!(refused(call(&server, &side, "project_automation", waits(clone)).await), "This Host knows no Project with that id.");
-    answered(call(&server, &side, "project_automation", waits(repo)).await);
-    control(&mut socket, json!({ "type": "chat.create", "projectId": clone, "rig": "claude" })).await;
-    let stranger = next_control(&mut socket, "chat.created").await["chat"]["id"].clone();
-    let finishes = watch(json!({ "event": "turn_finished", "chat": stranger }));
-    assert_eq!(refused(call(&server, &side, "project_automation", finishes.clone()).await), "There is no open Chat with that id here.");
-    answered(call(&server, home, "project_automation", finishes).await);
-
-    assert!(answered(call(&server, home, "home_memory", search("Tuesday", "projects")).await).contains("Releases ship"));
+    let [repo, tree, clone, _] = &projects[..] else { unreachable!() };
+    control(&mut socket, json!({ "type": "assistant.enable", "rig": "claude" })).await;
+    let assistants = listing(&mut socket, |assistants| !assistants.is_empty()).await;
+    let chat = held(&mut socket, &assistants[0]["threads"][0]["id"]).await;
+    let home = &chat;
     fs::write(root.join("repo/notes.txt"), "private heliotrope").unwrap();
     control(&mut socket, json!({ "type": "project.open", "path": root })).await;
     let outer = next_control(&mut socket, "project.opened").await["projectId"].clone();
     let read = json!({ "action": "file", "project": outer, "path": "repo/notes.txt" });
     assert!(answered(look(&server, home, read.clone()).await).contains("heliotrope"));
     ask(&server, "PUT", &format!("projects/{}", tree.as_str().unwrap()), json!({ "excluded": true })).await;
-    assert_eq!(ask(&server, "GET", &format!("drafts/{draft_id}"), Value::Null).await["status"], "open");
     let listed = answered(look(&server, home, json!({ "action": "projects" })).await);
     assert_eq!([repo, tree, clone].map(|project| listed.contains(project.as_str().unwrap())), [false, false, true], "{listed}");
     assert!(refused(look(&server, home, read).await).contains("excluded"));
     assert!(!answered(look(&server, home, json!({ "action": "files", "project": outer, "path": "data" })).await).contains("assistants/"));
-    assert!(!answered(call(&server, home, "home_memory", search("Tuesday", "projects")).await).contains("Releases ship"));
 }
 
 /// The messages a fake Claude Code process recorded.
@@ -1497,12 +1556,18 @@ fn said(session: &str, exchanges: &[(&str, &str)]) -> Vec<Value> {
     entries
 }
 
-/// What a Device hears on connecting once Home's first Thread has held `sessions` Sessions.
+async fn named(socket: &mut Socket) -> Value {
+    let home = changed(socket, |_| true).await;
+    control(socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Garden" })).await;
+    next_control(socket, "thread.created").await["threadId"].clone()
+}
+
+/// What a Device hears on connecting once the named Thread has held `sessions` Sessions.
 async fn holding(port: u16, sessions: usize) -> Value {
     timeout(Duration::from_secs(20), async {
         loop {
             let (_, hello) = connect(port, "observer").await;
-            if hello["assistants"][0]["threads"][0]["sessions"].as_array().unwrap().len() == sessions { break hello; }
+            if hello["assistants"][0]["threads"][1]["sessions"].as_array().unwrap().len() == sessions { break hello; }
             sleep(Duration::from_millis(50)).await;
         }
     }).await.expect("the Session never joined the Thread")

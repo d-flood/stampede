@@ -205,7 +205,7 @@ pub struct Project {
 #[serde(rename_all = "lowercase")]
 pub enum Belongs {
     Project(Project),
-    /// Home or a Project's assistant, by its id.
+    /// Home, by its id.
     Assistant(String),
 }
 
@@ -488,8 +488,8 @@ impl Automations {
         tokio::spawn(async move {
             let mut seen = None;
             loop {
-                let now = changed.borrow_and_update().iter().map(|assistant| {
-                    let threads = assistant.threads.iter().map(|thread| (thread.id.clone(), thread.target.clone())).collect::<Vec<_>>();
+                let now = changed.borrow_and_update().assistants.iter().map(|assistant| {
+                    let threads = assistant.threads.iter().map(|thread| thread.id.clone()).collect::<Vec<_>>();
                     (assistant.id.clone(), assistant.integrated, assistant.scope_revision, threads)
                 }).collect::<Vec<_>>();
                 if seen.as_ref() != Some(&now) {
@@ -815,7 +815,7 @@ impl Automations {
         let (mut listed, mut assistants) = (self.subscribe(), self.conversations.assistants.subscribe());
         loop {
             listed.mark_unchanged();
-            if !assistants.borrow_and_update().iter().any(|other| other.id == assistant && other.scope_revision == revision) { return self.conversations.assistants.off(assistant).unwrap_or_else(|| NARROWED.to_owned()); }
+            if !assistants.borrow_and_update().assistants.iter().any(|other| other.id == assistant && other.scope_revision == revision) { return self.conversations.assistants.off(assistant).unwrap_or_else(|| NARROWED.to_owned()); }
             let ended = self.read(move |db| db.query_row("SELECT a.status = 'cancelled' OR a.approved_revision IS NOT o.revision FROM occurrences o JOIN automations a ON a.id = o.automation WHERE o.id = ?", [occurrence], |row| row.get(0))).await;
             if ended.unwrap_or(true) { return "You changed or cancelled this while it was being written, so Stampede stopped it.".to_owned(); }
             tokio::select! {
@@ -997,7 +997,7 @@ impl Automations {
     pub async fn keep(&self, id: String, assistant: &Assistant, message: String, trigger: Trigger, to: Option<Place>) -> Result<(), Failure> {
         let belongs = Belongs::Assistant(assistant.id.clone());
         let delivery = delivery::verified(self.conversations.verify(&belongs, Wanted::at(to, false)).await)?;
-        let origin = Origin { chat_id: String::new(), title: assistant.called() };
+        let origin = Origin { chat_id: String::new(), title: "Home".to_owned() };
         let now = self.clock.now();
         self.write(move |db| {
             if find(db, &id)?.is_some() { return refuse(copies::KEPT); }
@@ -1025,18 +1025,17 @@ impl Automations {
         let Belongs::Assistant(assistant) = belongs else { return refuse(UNCONNECTED) };
         if request.message.is_some() { return refuse("Provide either a reminder's `message` or an `integration` and what to call."); }
         if kinds > 1 || request.send.is_some() { return refuse("Provide only one of an `integration` to call, `logic`, `program`, `analysis` and `send`, which takes no `project`."); }
-        let thread = here.held().map(str::to_owned);
         let project = request.project.take();
-        if let Some(rules) = request.logic.take() { return self.ruled(assistant, rules, project, thread).await.map(Some); }
-        if let Some(wanted) = request.analysis.take() { return self.bind(assistant, vec![Work::Analyse(wanted, project, thread)]).await.map(Some); }
-        if let Some(program) = request.program.take() { return self.bind(assistant, vec![Work::Run(program, project, thread)]).await.map(Some); }
-        if kinds == 0 && works { return self.bind(assistant, again(current, project, thread)).await.map(Some); }
+        if let Some(rules) = request.logic.take() { return self.ruled(assistant, rules, project).await.map(Some); }
+        if let Some(wanted) = request.analysis.take() { return self.bind(assistant, vec![Work::Analyse(wanted, project)]).await.map(Some); }
+        if let Some(program) = request.program.take() { return self.bind(assistant, vec![Work::Run(program, project)]).await.map(Some); }
+        if kinds == 0 && works { return self.bind(assistant, again(current, project)).await.map(Some); }
         if let Some(Warning { find, warn, sign_out }) = request.warning.take() {
             if request.tool.is_some() || request.arguments.is_some() { return refuse("Put each tool and its arguments inside `warning`."); }
             let (Some(integration), Some(target)) = (request.integration.take(), request.target.take()) else { return refuse("Provide the `integration` and `target` along with a `warning`.") };
             let parts = [(Role::Find, Some(find), Some(target)), (Role::Warn, Some(warn), None), (Role::SignOut, sign_out, None)];
             let wanted = parts.into_iter().filter_map(|(role, part, target)| part.map(|part| Asked {
-                role: Some(role), integration: integration.clone(), tool: part.tool, arguments: part.arguments, target, project: project.clone(), thread: thread.clone(),
+                role: Some(role), integration: integration.clone(), tool: part.tool, arguments: part.arguments, target, project: project.clone(),
             }).map(Work::Call));
             return self.bind(assistant, wanted.collect()).await.map(Some);
         }
@@ -1047,9 +1046,9 @@ impl Automations {
         let kept = current.filter(|call| call.role.is_none() && integration.as_ref().is_none_or(|id| *id == call.integration) && tool.as_ref().is_none_or(|tool| *tool == call.tool)).map(Call::wanted);
         let wanted = match (kept, integration, tool) {
             (Some(kept), ..) => Asked {
-                arguments: request.arguments.take().unwrap_or(kept.arguments), target: request.target.take().or(kept.target), project: project.or(kept.project), thread, ..kept
+                arguments: request.arguments.take().unwrap_or(kept.arguments), target: request.target.take().or(kept.target), project: project.or(kept.project), ..kept
             },
-            (None, Some(integration), Some(tool)) => Asked { role: None, integration, tool, arguments: request.arguments.take().unwrap_or_default(), target: request.target.take(), project, thread },
+            (None, Some(integration), Some(tool)) => Asked { role: None, integration, tool, arguments: request.arguments.take().unwrap_or_default(), target: request.target.take(), project },
             _ => return refuse("Provide both the `integration` and the `tool` to call."),
         };
         self.bind(assistant, vec![Work::Call(wanted)]).await.map(Some)
@@ -1069,7 +1068,7 @@ impl Automations {
     }
 
     /// Checks logic an Agent wrote as far as that can be done without running it for the user.
-    async fn ruled(&self, assistant: &str, rules: Rules, project: Option<String>, thread: Option<String>) -> Result<Vec<Step>, Failure> {
+    async fn ruled(&self, assistant: &str, rules: Rules, project: Option<String>) -> Result<Vec<Step>, Failure> {
         let Rules { name, code, inputs, actions } = rules;
         let (reads, uses) = (inputs.iter().map(|input| input.name.clone()).collect(), actions.iter().map(|action| action.name.clone()).collect());
         let logic = Logic::new(&name, code, reads, uses).map_err(|reason| (StatusCode::CONFLICT, reason))?;
@@ -1078,7 +1077,7 @@ impl Automations {
             let job = Job { code: logic.code.clone(), inputs: logic.inputs.iter().map(|name| (name.clone(), Value::Null)).collect(), state: Value::Null, actions: logic.actions.clone(), now: 0, offset: 0 };
             Worker::start(&job).await.map_err(|reason| (StatusCode::CONFLICT, format!("The `code` can't be used. {reason}")))?;
         }
-        let part = |role: Option<Role>| { let (project, thread) = (project.clone(), thread.clone()); move |part: Named| Work::Call(Asked { role, integration: part.integration, tool: part.tool, arguments: part.arguments, target: part.target, project: project.clone(), thread: thread.clone() }) };
+        let part = |role: Option<Role>| { let project = project.clone(); move |part: Named| Work::Call(Asked { role, integration: part.integration, tool: part.tool, arguments: part.arguments, target: part.target, project: project.clone() }) };
         let work = std::iter::once(Work::Decide(logic)).chain(inputs.into_iter().map(part(Some(Role::Read)))).chain(actions.into_iter().map(part(None)));
         self.bind(assistant, work.collect()).await
     }
@@ -1091,16 +1090,15 @@ impl Automations {
             steps.push(match work {
                 Work::Decide(logic) => Step::Logic(Box::new(logic)),
                 Work::Call(wanted) => Step::Call(Box::new(self.conversations.assistants.pin(assistant, wanted, &known).await.map_err(conflict)?)),
-                Work::Analyse(wanted, project, thread) => Step::Analysis(Box::new(self.conversations.assistants.pin_analysis(assistant, wanted, project, thread, &known).await.map_err(conflict)?)),
+                Work::Analyse(wanted, project) => Step::Analysis(Box::new(self.conversations.assistants.pin_analysis(assistant, wanted, project, &known).await.map_err(conflict)?)),
                 Work::Send(mut prompt) => {
                     if prompt.to.kind() == delivery::Kind::Thread {
                         let (_, thread) = self.conversations.assistants.thread(prompt.to.id()).ok_or_else(|| conflict(CHANGED.to_owned()))?;
-                        self.conversations.assistants.steady(&thread).map_err(conflict)?;
                         prompt.to = Target::thread(&thread);
                     }
                     Step::Prompt(prompt)
                 }
-                Work::Run(wanted, project, thread) => Step::Program(Box::new(self.conversations.assistants.pin_program(assistant, wanted, project, thread, &known).await.map_err(conflict)?)),
+                Work::Run(wanted, project) => Step::Program(Box::new(self.conversations.assistants.pin_program(assistant, wanted, project, &known).await.map_err(conflict)?)),
             });
         }
         Ok(steps)
@@ -1114,7 +1112,7 @@ impl Automations {
         if automation.revision != revision { return Err(conflict(CHANGED)); }
         let Belongs::Assistant(assistant) = &automation.belongs else { return Err(conflict(NOTHING_BOUND)) };
         if !automation.works() { return Err(conflict(NOTHING_BOUND)); }
-        let steps = self.bind(assistant, again(&automation.steps, None, None)).await?;
+        let steps = self.bind(assistant, again(&automation.steps, None)).await?;
         let now = self.clock.now();
         self.write(move |db| {
             let Some(automation) = find(db, &id)? else { return refuse(GONE) };
@@ -1626,22 +1624,19 @@ enum Go {
 enum Work {
     Call(Asked),
     Decide(Logic),
-    /// With the Project it concerns and the Thread that asks, as for a call.
-    Run(Command, Option<String>, Option<String>),
-    /// Likewise.
-    Analyse(analysis::Wanted, Option<String>, Option<String>),
+    Run(Command, Option<String>),
+    Analyse(analysis::Wanted, Option<String>),
     Send(Box<Prompt>),
 }
 
-/// The work of `steps` again, which concerns `project` and the target of `thread` instead if they are given.
-fn again(steps: &[Step], project: Option<String>, thread: Option<String>) -> Vec<Work> {
+fn again(steps: &[Step], project: Option<String>) -> Vec<Work> {
     steps.iter().filter_map(|step| Some(match step {
         Step::Notify { .. } => return None,
-        Step::Call(call) => { let wanted = call.wanted(); Work::Call(Asked { project: project.clone().or(wanted.project), thread: thread.clone().or(wanted.thread), ..wanted }) }
+        Step::Call(call) => { let wanted = call.wanted(); Work::Call(Asked { project: project.clone().or(wanted.project), ..wanted }) }
         Step::Logic(logic) => Work::Decide(Logic::clone(logic)),
-        Step::Analysis(analysis) => { let (wanted, only, held) = analysis.wanted(); Work::Analyse(wanted, project.clone().or(only), thread.clone().or(held)) }
+        Step::Analysis(analysis) => { let (wanted, only) = analysis.wanted(); Work::Analyse(wanted, project.clone().or(only)) }
         Step::Prompt(prompt) => Work::Send(prompt.clone()),
-        Step::Program(program) => { let (wanted, concerned, held) = program.wanted(); Work::Run(wanted, project.clone().or(concerned), thread.clone().or(held)) }
+        Step::Program(program) => { let (wanted, concerned) = program.wanted(); Work::Run(wanted, project.clone().or(concerned)) }
     })).collect()
 }
 

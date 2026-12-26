@@ -6,7 +6,7 @@ use axum::{Json, extract::{Path as Param, State}, http::StatusCode};
 use rusqlite::{Connection, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Assistant, Assistants};
+use super::{Assistant, Assistants, coordination::{Origin, Starter}};
 use crate::{AppState, automations::delivery::Conversations, chats::{Chat, errand::Errand, sessions::{Admitted, Known, SessionKey}}, files::{self, Failure}, holder::Owner, paths};
 
 pub const EXCLUDED: &str = "The user excluded this Project from Home.";
@@ -17,19 +17,20 @@ const UNKNOWN: &str = "This Host knows no Project with that id.";
 #[derive(Clone)]
 enum Caller {
     Project,
+    Chat(Starter),
     Thread { id: String, revision: i64, temporary: bool },
     /// A Chat an Automation started, for the Assistant it belongs to.
     Errand { assistant: String, revision: i64 },
 }
 
-/// The Projects a caller may be supplied from: for a Project's Chat its own, for a Project's assistant those of its family, and for Home every Project the user hasn't excluded.
+/// The Projects a caller may be supplied from: for a Project's Chat its own, and for Home every Project the user hasn't excluded.
 #[derive(Clone)]
 pub struct Scope {
     caller: Caller,
     pub projects: Vec<Known>,
     /// Whether the Drawer's Chats are in it too.
     pub drawer: bool,
-    /// The roots of the Projects the user excluded or that belong to another family, which other Projects may contain.
+    /// The roots of the Projects the user excluded, which other Projects may contain.
     barred: Vec<PathBuf>,
     /// How many Projects the user excluded.
     pub excluded: usize,
@@ -48,15 +49,42 @@ impl Scope {
             Owner::Assistant(_) if chat.parent.is_none() => {
                 let (assistant, thread) = host.assistants.holding(&chat.id).ok_or(UNHELD)?;
                 let caller = Caller::Thread { id: thread.id.clone(), revision: assistant.scope_revision, temporary: thread.temporary };
-                if let Some((family, target)) = assistant.family().zip(thread.target.as_ref()) {
-                    host.assistants.steady(&thread)?;
-                    let (mut projects, barred) = host.sessions.kin(family).await.map_err(|error| error.to_string())?;
-                    if !projects.iter().any(|project| project.id == target.project) { projects.push(Known { id: target.project.clone(), path: target.path.clone(), parent: None }); }
-                    return Ok(Self { caller, projects, drawer: false, barred, excluded: 0 }.protect(host));
-                }
                 Self::whole(host, &assistant, caller).await
             }
             _ => Err("This Chat may not look at Projects.".to_owned()),
+        }
+    }
+
+    pub(super) async fn coordination(host: &Conversations, chat: &Chat) -> Result<Self, String> {
+        let scope = Self::of(host, chat).await?;
+        if !matches!(scope.caller, Caller::Project) { return Ok(scope); }
+        let root = root(&scope.projects[0])?;
+        let proof = host.sessions.prove(&root).await.map_err(|error| error.to_string())?;
+        let starter = host.assistants.roster().origin(chat, proof.family())?;
+        Self::family(&host.assistants, starter).await
+    }
+
+    pub(super) async fn family(assistants: &Assistants, starter: Starter) -> Result<Self, String> {
+        let mut projects = assistants.sessions.known().await.map_err(|error| error.to_string())?;
+        let family = starter.family.clone();
+        let projects = tokio::task::spawn_blocking(move || {
+            projects.retain(|project| project.in_family(&family));
+            projects
+        }).await.map_err(|error| error.to_string())?;
+        if let Some(chat) = assistants.chats.session_chat(&starter.chat_id) {
+            if let Some(problem) = chat.location_error { return Err(problem); }
+            if !matches!(chat.owner, Owner::Project(id) if projects.iter().any(|known| known.id == id)) {
+                return Err("The Chat that started this work has moved outside its repository.".to_owned());
+            }
+        }
+        Ok(Self { caller: Caller::Chat(starter), projects, drawer: false, barred: Vec::new(), excluded: 0 })
+    }
+
+    pub(super) fn origin(&self) -> Result<Origin, String> {
+        match &self.caller {
+            Caller::Thread { id, revision, .. } => Ok(Origin::Thread(id.clone(), *revision)),
+            Caller::Chat(starter) => Ok(Origin::Chat(starter.clone())),
+            _ => Err(UNHELD.to_owned()),
         }
     }
 
@@ -83,13 +111,7 @@ impl Scope {
     pub async fn errand(host: &Conversations, assistant: &str, errand: &Errand) -> Result<Self, String> {
         let assistant = host.assistants.list().iter().find(|other| other.id == assistant && other.scope_revision == errand.revision).cloned().ok_or(super::home::CHANGED)?;
         let caller = Caller::Errand { assistant: assistant.id.clone(), revision: errand.revision };
-        let mut scope = match assistant.family() {
-            Some(family) => {
-                let (projects, barred) = host.sessions.kin(family).await.map_err(|error| error.to_string())?;
-                Self { caller, projects, drawer: false, barred, excluded: 0 }.protect(host)
-            }
-            None => Self::whole(host, &assistant, caller).await?,
-        };
+        let mut scope = Self::whole(host, &assistant, caller).await?;
         if let Some(project) = &errand.project { scope.narrow(host, project)?; }
         Ok(scope)
     }
@@ -144,7 +166,7 @@ impl Scope {
     pub fn asker(&self) -> Option<(&str, i64)> {
         match &self.caller {
             Caller::Thread { id, revision, .. } => Some((id, *revision)),
-            Caller::Project | Caller::Errand { .. } => None,
+            Caller::Project | Caller::Chat(_) | Caller::Errand { .. } => None,
         }
     }
 
@@ -188,13 +210,6 @@ impl Excluded {
 impl Assistant {
     pub fn excludes(&self, project: &Known) -> bool {
         self.excluded.iter().any(|excluded| excluded.covers(project))
-    }
-}
-
-impl Assistants {
-    /// Whether an Assistant may learn of a Project's activity: Home unless the user excluded it, and a Project's assistant within its family.
-    pub fn reads(&self, assistant: &Assistant, project: &Known, known: &[Known]) -> bool {
-        !assistant.excludes(project) && assistant.family().is_none_or(|family| self.sessions.related(family, project, known))
     }
 }
 

@@ -87,7 +87,7 @@ A Terminal lost to a Host reboot, kept as a read-only record of its last output 
 _Avoid_: dead terminal, zombie
 
 **Drawer**:
-A slide-in panel over any Project with direct access to Home and the Project assistant, alongside one-off Chats and Terminals that belong to no Project. A one-off Chat can be moved to a Project.
+A slide-in panel over any Project with direct access to Home, alongside one-off Chats and Terminals that belong to no Project. A one-off Chat can be moved to a Project.
 _Avoid_: global chat, global terminal, quake terminal, scratch terminal
 
 ### Releases
@@ -206,12 +206,8 @@ _Avoid_: hidden Project, blocked Project
 A message Home suggests for a new Chat in a Project. The user can edit or cancel it; opening it puts it in that Chat's Composer, and nothing starts until the user sends it.
 _Avoid_: Linked Chat, Handoff, task
 
-**Project assistant**:
-The Assistant for a Project, shared across a repository's local worktrees but not across clones.
-_Avoid_: Project Agent, Main, lead Chat
-
 **Integration proposal**:
-A change to an Assistant's MCP servers, skills or reusable scripts, prepared by a Chat for the user to review at the destination Assistant. Approval to install is distinct from making tools available or authorizing unattended actions.
+A change to an Assistant's MCP servers, skills or reusable scripts, prepared by a Chat for the user to review at Home. Approval to install is distinct from making tools available or authorizing unattended actions.
 _Avoid_: hook, installation command
 
 **Skill**:
@@ -235,19 +231,23 @@ A value an MCP server can't work without, such as an API key, which the user ent
 _Avoid_: credential in a Chat, setting
 
 **Thread**:
-One conversation with an Assistant, kept when its Chat closes and able to span several Sessions. Each new Session gets only a Handoff or a clean start, never the earlier messages above it. A Project assistant's Thread has its own target Project, independent of the Focused Project. The user can remove any but an Assistant's first, which leaves its Linked Chats, memories and History in place.
+One conversation with Home, kept when its Chat closes and able to span several Sessions. A named Thread starts on a Rig the user chooses and can continue on another with a Handoff or a clean start.
 _Avoid_: Session, Subagent
+
+**General**:
+Home’s permanent Thread, kept as one continuous conversation across Sessions on Home’s default Rig. Home carries a short summary forward and can look back through the earlier conversation.
+_Avoid_: lead, master Thread
 
 **Temporary Thread**:
 A Thread that keeps the Assistant's personality and operating instructions but gets none of the user's preferences or memories and adds none. It is excluded from Assistant searches, not from History or the Agent's native history. A reminder or Linked Chat it suggests outlasts it only if the user reviews and keeps that exact text, with nothing that leads back to it.
 _Avoid_: private Chat, incognito Session
 
 **Linked Chat**:
-A Project Chat started by an Assistant, linked to its originating Thread while that Thread exists. It follows Main independently of the Thread's target and remains a full Chat the user can direct.
+A full Project Chat started by Home or another Project Chat. It follows Main independently and can keep working when the conversation that started it closes.
 _Avoid_: child Agent, Subagent, Thread
 
 **Takeover**:
-The transfer of direction of a Linked Chat from its Assistant to the user, explicitly or with the user's first direct instruction. The Assistant can follow progress but cannot direct the Chat again until the user hands it back.
+The transfer of direction of a Linked Chat to the user, explicitly or with their first direct instruction. The conversation that started it can follow progress but cannot direct the Chat again until the user hands it back.
 _Avoid_: Handoff, Fork
 
 **Assistant identity**:

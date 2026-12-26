@@ -103,21 +103,22 @@ pub const ERRAND: &str = include_str!("templates/errand.md").trim_ascii_end();
 /// What the Agent of a memory consolidation is told, its message being only the data.
 pub const CONSOLIDATION: &str = include_str!("templates/consolidation.md").trim_ascii_end();
 
+pub const CONTINUITY: &str = include_str!("templates/continuity.md").trim_ascii_end();
+
+pub fn continued_general(summary: &str) -> String {
+    format!("{}\n{}", include_str!("templates/continued_general.md").trim_ascii_end(), serde_json::json!({ "summary": summary }))
+}
+
 const TAUGHT: &str = include_str!("templates/taught.md").trim_ascii_end();
 
 /// What the user approved for an Assistant, given as JSON, to follow a prompt.
-pub fn taught(aimed: bool, lesson: &str) -> String {
-    format!("{TAUGHT}{}\n{lesson}", aim(aimed))
+pub fn taught(lesson: &str) -> String {
+    format!("{TAUGHT}\n{lesson}")
 }
 
 /// Like `taught`, for a Temporary Thread.
-pub fn temporary(aimed: bool, lesson: &str) -> String {
-    format!("{}{}\n{lesson}", include_str!("templates/temporary.md").trim_ascii_end(), aim(aimed))
-}
-
-/// What a Project's assistant is told that Home isn't.
-fn aim(aimed: bool) -> &'static str {
-    if aimed { concat!(" ", include_str!("templates/target.md")).trim_ascii_end() } else { "" }
+pub fn temporary(lesson: &str) -> String {
+    format!("{}\n{lesson}", include_str!("templates/temporary.md").trim_ascii_end())
 }
 
 /// What a prompt brings to an Assistant's mind, given as JSON, to follow it.

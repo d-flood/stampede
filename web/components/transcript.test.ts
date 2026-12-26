@@ -412,8 +412,8 @@ test('a Chat draft keeps the user’s edit through changes elsewhere, and leads 
 		requests.push([url, JSON.parse(String(init.body))]);
 		return requests.length === 1 ? new Response('beta is no longer a directory on this Host.', { status: 409 }) : Response.json({ ...draft, status: 'opened', chatId: 'new' });
 	});
-	const project = (drafted: number) => updateAssistants([{ id: 'beta', scope: 'project', project: '/home/me/beta', defaultRig: 'Claude', revision: 1, drafted, threads: [{ id: 'general', title: 'General', default: true, sessions: [] }] }]);
-	project(1);
+	const home = (drafted: number) => updateAssistants([{ id: 'home', scope: 'home', defaultRig: 'Claude', revision: 1, drafted, threads: [{ id: 'general', title: 'General', default: true, sessions: [] }] }]);
+	home(1);
 	onTestFinished(() => updateAssistants([]));
 	const onchat = vi.fn();
 	const items: Item[] = [{ kind: 'draft', id: 'draft', title: 'Fix the bug' }];
@@ -422,7 +422,7 @@ test('a Chat draft keeps the user’s edit through changes elsewhere, and leads 
 	await expect.element(message).toHaveValue('Fix it.');
 	await message.fill('Fix it, please.');
 	const asked = host.mock.calls.length;
-	project(2);
+	home(2);
 	await expect.poll(() => host.mock.calls.length).toBeGreaterThan(asked);
 	const open = view.getByRole('button', { name: 'Open in beta' });
 	await open.click();

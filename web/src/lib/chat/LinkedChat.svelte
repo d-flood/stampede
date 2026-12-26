@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { allowDirected, cancelLinked, discardDirected, linkedById, linkedChat, linkedOpening, linkedStatus, nameOf } from '#lib/assistants.svelte.ts';
+	import { allowDirected, cancelLinked, discardDirected, linkedById, linkedChat, linkedOpening, linkedStatus } from '#lib/assistants.svelte.ts';
 	import type { Chat } from '#lib/device.svelte.ts';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
 	import { basename } from '#lib/paths.ts';
@@ -20,7 +20,7 @@
 	const status = $derived(linked && linkedStatus(linked, chat));
 	const checkout = $derived(chat?.cwd ?? linked?.checkout);
 	const settings = $derived(linked && [linked.rig, linked.model, linked.effort].filter(Boolean).join(' · '));
-	const limit = $derived(found?.assistant.linkedLimit ?? 0);
+	const limit = $derived(found?.limit);
 
 	let opening = $state<string>();
 	let shown = $state(false);
@@ -62,7 +62,7 @@
 		{#if linked}
 			<p>In <strong title={linked.path}>{basename(linked.path, hostInfo())}</strong>{#if checkout && checkout !== linked.path}, now in <strong title={checkout}>{basename(checkout, hostInfo())}</strong>{/if} · {settings}</p>
 			{#if linked.state === 'queued'}
-				<p>{linked.problem ?? `Starts by itself once fewer than ${limit} of ${nameOf(found?.assistant.id)}’s Linked Chats are at work.`}</p>
+				<p>{linked.problem ?? `Starts by itself once fewer than ${limit} Linked Chats are at work.`}</p>
 			{:else if linked.state === 'withdrawn'}
 				<p>Withdrawn when you excluded a Project from Home. Nothing started.</p>
 			{:else if linked.state === 'cancelled'}
@@ -84,7 +84,7 @@
 					</div>
 				</div>
 			{/each}
-			{#if linked.state === 'started'}<Directing assistant={found!.assistant} {linked} {chat} />{/if}
+			{#if linked.state === 'started'}<Directing name={found!.name} {linked} {chat} />{/if}
 			{#if shown && opening !== undefined}<div class="opening" role="group" aria-label="Opening message">{opening}</div>{/if}
 			{#if error}<InlineWarning role="alert">{error}</InlineWarning>{/if}
 			<div class="actions">

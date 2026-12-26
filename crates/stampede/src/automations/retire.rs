@@ -69,10 +69,7 @@ impl Automation {
         let watched = if let Trigger::Event(watch) = &self.trigger { watch.chat() } else { None };
         let steps = self.steps.iter().filter_map(|step| match step {
             Step::Prompt(prompt) => Some(prompt.to.named()),
-            Step::Call(call) => Some((call.thread()?, None)),
-            Step::Program(program) => Some((program.thread()?, None)),
-            Step::Analysis(analysis) => Some((analysis.thread()?, None)),
-            Step::Notify { .. } | Step::Logic(_) => None,
+            _ => None,
         });
         report.into_iter().chain(watched).map(|target| target.named()).chain(steps)
     }

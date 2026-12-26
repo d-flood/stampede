@@ -236,7 +236,7 @@ async fn opencode_streams_turns_and_switches_modes_and_models() {
     assert_eq!((&created["agent"], &created["model"]), (&json!("build"), &json!({ "providerID": "anthropic", "id": "claude-sonnet", "variant": "high" })));
     let readable: Vec<(&str, &str)> = created["permissions"].as_array().unwrap().iter().map(|rule| (rule["action"].as_str().unwrap(), rule["effect"].as_str().unwrap())).collect();
     assert_eq!(readable, [
-        ("external_directory", "allow"), ("read", "allow"), ("external_directory", "allow"), ("read", "allow"), ("question", "deny"), ("stampede_chat_run_compute", "deny"), ("stampede_chat_home_projects", "deny"), ("stampede_chat_linked_chats", "deny"), ("stampede_chat_home_memory", "deny"), ("stampede_chat_use_integration", "deny"), ("stampede_chat_epic", "deny"),
+        ("external_directory", "allow"), ("read", "allow"), ("external_directory", "allow"), ("read", "allow"), ("question", "deny"), ("stampede_chat_run_compute", "deny"), ("stampede_chat_home_projects", "deny"), ("stampede_chat_home_memory", "deny"), ("stampede_chat_use_integration", "deny"), ("stampede_chat_epic", "deny"),
     ]);
     assert!(created["permissions"][2]["resource"].as_str().unwrap().contains("media"));
     let prompt = &calls(&server, &session, "/prompt")[0]["body"];
@@ -252,7 +252,6 @@ async fn opencode_streams_turns_and_switches_modes_and_models() {
             { "action": "question", "resource": "*", "effect": "deny" },
             { "action": "stampede_chat_run_compute", "resource": "*", "effect": "deny" },
             { "action": "stampede_chat_home_projects", "resource": "*", "effect": "deny" },
-            { "action": "stampede_chat_linked_chats", "resource": "*", "effect": "deny" },
             { "action": "stampede_chat_home_memory", "resource": "*", "effect": "deny" },
             { "action": "stampede_chat_use_integration", "resource": "*", "effect": "deny" },
             { "action": "stampede_chat_epic", "resource": "*", "effect": "deny" },
@@ -387,7 +386,7 @@ async fn opencode_chats_in_one_project_get_their_own_stampede_tool_calls() {
 
 #[tokio::test]
 async fn opencode_hides_and_refuses_the_stampede_tools_a_chat_may_not_use() {
-    let config = rig("Limited", "disabled_tools = ['render_html', 'delegate_to_rig']\nenv = { STAMPEDE_FAKE_FIXTURE = 'refused' }\n");
+    let config = rig("Limited", "disabled_tools = ['render_html', 'delegate_to_rig', 'linked_chats']\nenv = { STAMPEDE_FAKE_FIXTURE = 'refused' }\n");
     let (server, mut socket, project) = start(&config, Vec::new()).await;
     let (chat, mut items) = open(&mut socket, &project, "Limited").await;
     turn(&mut socket, chat["id"].as_str().unwrap(), &mut items, "Go", json!([])).await;

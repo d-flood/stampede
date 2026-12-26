@@ -39,37 +39,30 @@ pub struct Analysis {
     /// The only Project it reads, if not all its Assistant may.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project: Option<Concern>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    thread: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     checkouts: Vec<Proof>,
 }
 
 impl Analysis {
-    pub fn wanted(&self) -> (Wanted, Option<String>, Option<String>) {
+    pub fn wanted(&self) -> (Wanted, Option<String>) {
         let wanted = Wanted { name: self.name.clone(), instructions: self.instructions.clone(), rig: self.rig.clone() };
-        (wanted, self.only().map(str::to_owned), self.thread.clone())
+        (wanted, self.only().map(str::to_owned))
     }
 
-    /// The Thread whose target it is held to, if any.
-    pub fn thread(&self) -> Option<&str> {
-        self.thread.as_deref()
-    }
-
-    /// The Project it is limited to. A Project assistant's reads its whole repository, whichever checkout its Thread works in.
+    /// The Project it is limited to.
     pub fn only(&self) -> Option<&str> {
-        self.project.as_ref().filter(|_| self.thread.is_none()).map(Concern::id)
+        self.project.as_ref().map(Concern::id)
     }
 }
 
 impl Assistants {
-    pub async fn pin_analysis(&self, assistant: &str, wanted: Wanted, project: Option<String>, thread: Option<String>, known: &[Known]) -> Result<Analysis, String> {
+    pub async fn pin_analysis(&self, assistant: &str, wanted: Wanted, project: Option<String>, known: &[Known]) -> Result<Analysis, String> {
         let (name, instructions) = (wanted.name.split_whitespace().collect::<Vec<_>>().join(" "), wanted.instructions.trim().to_owned());
         if name.is_empty() || name.chars().count() > NAME_CHARS { return Err(format!("Provide a `name` of 1–{NAME_CHARS} characters.")); }
         if instructions.is_empty() || instructions.chars().count() > INSTRUCTIONS_CHARS { return Err(format!("Provide `instructions` of 1–{INSTRUCTIONS_CHARS} characters.")); }
         if name.chars().chain(instructions.chars()).any(deceptive) { return Err("The `name` or `instructions` contain hidden or direction-changing characters. Remove them.".to_owned()); }
-        let (project, checkouts) = self.concern(project, thread.as_deref(), [], known).await?;
-        let analysis = Analysis { name, instructions, rig: wanted.rig, project, thread, checkouts };
+        let (project, checkouts) = self.concern(project, [], known).await?;
+        let analysis = Analysis { name, instructions, rig: wanted.rig, project, checkouts };
         self.analyses(assistant, &analysis, known).map_err(|barred| barred.reason)?;
         Ok(analysis)
     }

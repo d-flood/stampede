@@ -243,6 +243,12 @@ for entry in entries[start:]:
         message = read(entry['stdin'])
         if message is None:
             sys.exit(0)
+        if '--no-session-persistence' in args and message.get('type') == 'user' and (answer_file := os.environ.get('STAMPEDE_FAKE_SUMMARY')):
+            if '--mcp-config' in args or args[args.index('--tools') + 1]:
+                fail('summary has tools')
+            gate('summary')
+            print(json.dumps({'type': 'result', 'result': Path(answer_file).read_text()}), flush=True)
+            sys.exit(0)
         if '--no-session-persistence' in args and message.get('type') == 'user' and (prompt := message['message']['content']).startswith('Draw a boat'):
             if 'Project name: "alpha"' not in prompt or Path('README.md').exists():
                 fail('unexpected icon prompt or working directory')

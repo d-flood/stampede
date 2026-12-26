@@ -212,9 +212,11 @@ async fn an_approved_server_works_for_home_alone_on_every_rig() {
     control(&mut socket, json!({ "type": "chat.create", "projectId": project, "rig": "OpenCode" })).await;
     let outside = next_control(&mut socket, "chat.created").await["chat"]["id"].as_str().unwrap().to_owned();
     control(&mut socket, json!({ "type": "assistant.enable", "rig": "claude" })).await;
-    let thread = home(&mut socket, |_| true).await["threads"][0]["id"].clone();
+    let assistant = home(&mut socket, |_| true).await;
+    control(&mut socket, json!({ "type": "thread.create", "assistantId": assistant["id"], "title": "Garden" })).await;
+    let thread = next_control(&mut socket, "thread.created").await["threadId"].clone();
     control(&mut socket, json!({ "type": "thread.open", "threadId": thread })).await;
-    let inside = home(&mut socket, |home| home["threads"][0]["chatId"].is_string()).await["threads"][0]["chatId"].as_str().unwrap().to_owned();
+    let inside = home(&mut socket, |home| home["threads"][1]["chatId"].is_string()).await["threads"][1]["chatId"].as_str().unwrap().to_owned();
 
     // Home writes a local server and a Project's Chat finds a remote one. Neither is touched before it's approved.
     let ferns = proposed(call(&server, &inside, json!({ "action": "propose", "kind": "skill", "name": "Ferns", "description": "How to water the ferns.", "content": SKILL })).await);
@@ -251,7 +253,7 @@ async fn an_approved_server_works_for_home_alone_on_every_rig() {
 
     // On another Rig the Thread keeps them, while its neighbor on the same daemon can neither see nor use them.
     control(&mut socket, json!({ "type": "thread.renew", "threadId": thread, "chatId": inside, "rig": "OpenCode" })).await;
-    let moved = home(&mut socket, |home| home["threads"][0]["chatId"].as_str().is_some_and(|chat| chat != inside)).await["threads"][0]["chatId"].as_str().unwrap().to_owned();
+    let moved = home(&mut socket, |home| home["threads"][1]["chatId"].as_str().is_some_and(|chat| chat != inside)).await["threads"][1]["chatId"].as_str().unwrap().to_owned();
     let (ours, theirs) = (session(&root, &moved).await, session(&root, &outside).await);
     let daemons: Vec<Value> = fs::read_dir(root.join("data/opencode")).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.extension().is_some_and(|extension| extension == "json"))
         .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap()).collect();

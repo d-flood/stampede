@@ -244,8 +244,6 @@ fn router(state: AppState, addresses: Arc<addresses::Addresses>) -> Router {
         .route("/api/home/summaries/{id}", axum::routing::delete(assistants::summaries::cancel))
         .route("/api/home/drafts/{id}", get(assistants::drafts::inspect).post(assistants::drafts::act))
         .route("/api/copies/{id}", get(assistants::copies::inspect).post(assistants::copies::keep))
-        .route("/api/projects/{id}/assistant", get(assistants::target::locate))
-        .route("/api/threads/{id}/targets", get(assistants::target::choices).post(assistants::target::choose))
         .route("/api/threads/{id}/removal", get(automations::retire::removal).post(automations::retire::remove))
         .route("/api/assistants/{id}/off", get(automations::retire::turning_off).post(automations::retire::turn_off))
         .route("/api/assistants/{id}/on", post(automations::retire::turn_on))
@@ -410,6 +408,7 @@ pub async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let automations = automations::Automations::load(&args.data_dir, automations::Clock::new(test_root.as_deref()), Arc::clone(&attention), Arc::clone(&push),
         automations::delivery::Conversations { chats: Arc::clone(&chats), assistants: Arc::clone(&assistants), sessions: Arc::clone(&sessions) }, Arc::clone(&epics))?;
     assistants::consolidation::follow(Arc::clone(&automations)).await?;
+    assistants::continuity::follow(Arc::clone(&automations));
     let runs = Runs::new(
         &args.data_dir,
         Arc::clone(&epics),

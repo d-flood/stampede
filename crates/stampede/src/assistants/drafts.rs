@@ -6,7 +6,7 @@ use axum::{Json, extract::{Path as Param, State}, http::StatusCode};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Assistants, now, new_id, scope::{self, Scope}, target};
+use super::{Assistants, now, new_id, scope::{self, Scope}};
 use crate::{AppState, chats::{Item, structured, sessions::{Known, Proof}}, files::{self, Failure}};
 
 pub const HIDDEN: &str = "Remove hidden or direction-changing characters from the draft.";
@@ -48,7 +48,7 @@ impl Assistants {
         self.write(move |db| {
             if !scope::unchanged(db, &thread, revision)? { return Ok(None); }
             db.execute("INSERT INTO drafts(id, thread, project, path, proof, title, text, status, created) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?)",
-                params![id, thread, project.parent.as_ref().unwrap_or(&project.id), project.path, target::text(&proof), title, text, now()])?;
+                params![id, thread, project.parent.as_ref().unwrap_or(&project.id), project.path, super::proof_text(&proof), title, text, now()])?;
             Ok(Some(id))
         }).await
     }
@@ -63,7 +63,7 @@ impl Assistants {
                 _ => Status::Withdrawn,
             },
             chat_id: row.get(6)?,
-            proof: target::stored(row, 7)?,
+            proof: super::stored_proof(row, 7)?,
         })).optional()
     }
 

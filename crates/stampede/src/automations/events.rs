@@ -166,8 +166,8 @@ fn admits(assistants: &Assistants, known: &[Known], belongs: &Belongs, event: &H
         (Belongs::Project(project), Owner::Project(id)) => family(known, project, id),
         (Belongs::Project(_), _) => false,
         (Belongs::Assistant(own), owner) => assistants.list().iter().find(|assistant| assistant.id == *own).is_some_and(|assistant| match owner {
-            Owner::Project(id) => known.iter().find(|project| project.id == *id).is_some_and(|project| assistants.reads(assistant, project, known)),
-            Owner::Drawer => assistant.is_home(),
+            Owner::Project(id) => known.iter().find(|project| project.id == *id).is_some_and(|project| !assistant.excludes(project)),
+            Owner::Drawer => true,
             Owner::Assistant(id) => id == own && event.chat.as_ref().is_some_and(|chat| assistant.threads.iter().any(|thread| thread.chat_id.as_deref() == Some(chat.id()) && !thread.temporary)),
         }),
     }
@@ -351,8 +351,7 @@ impl Automations {
         let project = match (project, belongs) {
             (None, _) => None,
             (Some(_), Belongs::Project(_)) => return Err(refuse("Only Home can choose a Project. This Chat's Automations watch its own.")),
-            (Some(id), Belongs::Assistant(own)) => Some(known.iter().find(|project| project.id == id)
-                .filter(|project| assistants.list().iter().any(|assistant| assistant.id == *own && (assistant.is_home() || assistants.reads(assistant, project, &known))))
+            (Some(id), Belongs::Assistant(_)) => Some(known.iter().find(|project| project.id == id)
                 .map(|project| Project { id: project.id.clone(), path: project.path.clone() }).ok_or_else(|| refuse("This Host knows no Project with that id."))?),
         };
         let probe = |owner: Owner, chat: Option<Target>| admits(assistants, &known, belongs, &Happened { owner, chat, ..Happened::gap(on) });

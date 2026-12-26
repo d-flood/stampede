@@ -39,8 +39,6 @@ pub struct Program {
     requires: BTreeMap<String, Pinned>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project: Option<Concern>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    thread: Option<String>,
     /// Which directories it concerned when the user reviewed it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     checkouts: Vec<Proof>,
@@ -61,15 +59,10 @@ impl Program {
         format!("Run {}", path.file_name().unwrap_or(path.as_os_str()).to_string_lossy())
     }
 
-    /// The Thread whose target it is held to, if any.
-    pub fn thread(&self) -> Option<&str> {
-        self.thread.as_deref()
-    }
-
-    /// The same command, the Project it concerns and the Thread whose target it is held to, to be bound to what it would run now.
-    pub fn wanted(&self) -> (Wanted, Option<String>, Option<String>) {
+    /// The same command, the Project it concerns, to be bound to what it would run now.
+    pub fn wanted(&self) -> (Wanted, Option<String>) {
         let wanted = Wanted { path: self.program.path.to_string_lossy().into_owned(), arguments: self.arguments.clone(), requires: self.requires.keys().cloned().collect() };
-        (wanted, self.project.as_ref().filter(|_| self.thread.is_none()).map(|project| project.id.clone()), self.thread.clone())
+        (wanted, self.project.as_ref().map(|project| project.id.clone()))
     }
 
     fn values(&self) -> Vec<Value> {
@@ -97,7 +90,7 @@ impl Program {
 
 impl Assistants {
     /// Finds exactly what a command would run now, so the user can approve that and nothing else.
-    pub async fn pin_program(&self, assistant: &str, wanted: Wanted, project: Option<String>, thread: Option<String>, known: &[Known]) -> Result<Program, String> {
+    pub async fn pin_program(&self, assistant: &str, wanted: Wanted, project: Option<String>, known: &[Known]) -> Result<Program, String> {
         let Wanted { path, arguments, requires } = wanted;
         if elevates(&path) || arguments.iter().any(|argument| elevates(argument)) { return Err("An Automation can't run anything as an administrator. That is for the user to do.".to_owned()); }
         if path.is_empty() || !Path::new(&path).is_absolute() && Path::new(&path).components().count() != 1 { return Err("Provide the program's `path` as a name on PATH or an absolute path.".to_owned()); }
@@ -113,8 +106,8 @@ impl Assistants {
             let files = files.into_iter().map(|(path, digest)| Pinned { path: PathBuf::from(path), digest }).filter(|file| file.path != program.path).collect();
             Ok((program, requires, files, arguments))
         }).await.map_err(|error| error.to_string())??;
-        let mut program = Program { program, arguments, files, requires, project: None, thread, checkouts: Vec::new() };
-        (program.project, program.checkouts) = self.concern(project, program.thread.as_deref(), &program.values(), known).await?;
+        let mut program = Program { program, arguments, files, requires, project: None, checkouts: Vec::new() };
+        (program.project, program.checkouts) = self.concern(project, &program.values(), known).await?;
         self.permits(assistant, &program, known).map_err(|barred| barred.reason)?;
         Ok(program)
     }

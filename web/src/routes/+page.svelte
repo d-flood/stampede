@@ -3,7 +3,7 @@
 	import { OpenBrowser } from '#lib/browser.svelte.ts';
 	import { OpenArtifact } from '#lib/open-artifact.svelte.ts';
 	import { artifactOf, list as listArtifacts } from '#lib/artifacts.ts';
-	import { assistants, nameOf, sourceOf, threadOf, updateAssistants } from '#lib/assistants.svelte.ts';
+	import { assistants, sourceOf, threadOf, updateAssistants } from '#lib/assistants.svelte.ts';
 	import { integrationsView } from '#lib/integrations.svelte.ts';
 	import { memoryView, updateMeaning } from '#lib/memory.svelte.ts';
 	import { automationsView, openAutomations, updateAutomations } from '#lib/automations.svelte.ts';
@@ -64,7 +64,6 @@
 	import { running } from '#lib/shell/close-terminal.ts';
 	import type { Stopped } from '#lib/shell/Stopping.svelte';
 	import Drawer from '#lib/shell/Drawer.svelte';
-	import TargetCheck from '#lib/shell/TargetCheck.svelte';
 	import LazyTab from '#lib/shell/LazyTab.svelte';
 	import FileView, { loadEditor } from '#lib/shell/FileView.svelte';
 	import Launchpad from '#lib/shell/Launchpad.svelte';
@@ -303,7 +302,6 @@
 	let pull = $state(0);
 	let starting = $state(false);
 	let drawer = $state<Drawer>();
-	let targetCheck = $state<TargetCheck>();
 	let renameOwner = $state('');
 	let renamer = $state<Rename>();
 	let drawerOpen = $state(false);
@@ -544,7 +542,7 @@
 					else turning.delete(chat.id);
 				}
 				chats = chatsOwned;
-				updateAssistants(message.assistants ?? [], message.disabledAssistants);
+				updateAssistants(message.assistants ?? [], message.disabledAssistants, message.projectLinks);
 				if (message.automations) updateAutomations(message.automations);
 				for (const project of projects) {
 					invalidate(project.id);
@@ -563,7 +561,7 @@
 				break;
 			}
 			case 'assistants.changed':
-				updateAssistants(message.assistants, message.disabled);
+				updateAssistants(message.assistants, message.disabled, message.projectLinks);
 				break;
 			case 'automations.changed':
 				updateAutomations(message.listed);
@@ -1000,13 +998,6 @@
 		chosen = projectId;
 		closePanel();
 	}
-
-	function openAssistant(projectId: string) {
-		focus(projectId);
-		void drawer?.showProject();
-	}
-
-	const divert = (chatId: string, proceed: () => void) => !!targetCheck?.divert(chatId, proceed);
 
 	function leavingPanel(action: () => void) {
 		return async () => {
@@ -1690,7 +1681,6 @@
 			return true;
 		}}
 		onpeek={(chat) => (peeked = chat)}
-		{divert}
 	/>
 {/snippet}
 
@@ -2166,7 +2156,6 @@
 				onclose={(projectId) => closeProject(projectId)}
 				ondelete={(projectId) => removeWorktree(projectId)}
 				onworktree={(project) => (branching = project)}
-				onassistant={openAssistant}
 				onmenu={freshen}
 				onpick={pick}
 				onicon={(project) => (iconProject = project)}
@@ -2210,7 +2199,6 @@
 				onclose={(projectId) => closeProject(projectId)}
 				ondelete={(projectId) => removeWorktree(projectId)}
 				onworktree={(project) => (branching = project)}
-				onassistant={openAssistant}
 				onmenu={freshen}
 				onpick={pick}
 				onicon={(project) => (iconProject = project)}
@@ -2235,10 +2223,6 @@
 	{device}
 	chats={drawerChats}
 	{threadChats}
-	project={focused}
-	labels={projectLabels}
-	ontarget={(thread) => targetCheck?.choose(thread)}
-	divert={(thread, proceed) => !!targetCheck?.divert(thread, proceed)}
 	status={chatStatus}
 	{marks}
 	onclosechat={closeChat}
@@ -2254,8 +2238,7 @@
 					{chat}
 					chats={allChats}
 					movable={false}
-					onnewsession={threadOf(chat.id) ? () => drawer?.newSession() : undefined}
-					divert={(proceed) => divert(chat.id, proceed)}
+					onnewsession={threadOf(chat.id)?.default === false ? () => drawer?.newSession() : undefined}
 					onmoveproject={chat.owner === DRAWER ? () => (movingDrawerChat = chat.id) : undefined}
 					onchat={openChat}
 					onsource={openSource}
@@ -2272,7 +2255,6 @@
 	{/snippet}
 </Drawer>
 
-<TargetCheck bind:this={targetCheck} focused={focused?.id} labels={projectLabels} onnewthread={() => drawer?.showProject(true)} />
 
 {#if suggestInstall}
 	{#await import('#lib/shell/InstallApp.svelte') then { default: InstallApp }}
@@ -2405,11 +2387,11 @@
 	{#await loadAutomations() then { default: Automations }}<Automations {visible} />{/await}
 </Dialog>
 
-<Dialog bind:open={integrationsView.open} full={phone} wide title="{nameOf(integrationsView.assistant)}’s integrations">
+<Dialog bind:open={integrationsView.open} full={phone} wide title="Home’s integrations">
 	{#await loadIntegrations() then { default: Integrations }}<Integrations onrun={(terminalId) => ((integrationsView.open = false), drawer?.show(terminalId))} />{/await}
 </Dialog>
 
-<Dialog bind:open={memoryView.open} full={phone} wide title="What {nameOf(memoryView.assistant)} knows">
+<Dialog bind:open={memoryView.open} full={phone} wide title="What Home knows">
 	{#await loadMemory() then { default: Memory }}<Memory onsource={(id) => ((memoryView.open = false), openSource(id))} />{/await}
 </Dialog>
 

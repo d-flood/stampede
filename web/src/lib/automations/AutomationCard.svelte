@@ -7,7 +7,7 @@
 	import Schedule from '#lib/automations/Schedule.svelte';
 	import Upcoming from '#lib/automations/Upcoming.svelte';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
-	import { assistants, nameOf } from '#lib/assistants.svelte.ts';
+	import { assistants } from '#lib/assistants.svelte.ts';
 	import { openIntegrations } from '#lib/integrations.svelte.ts';
 	import Source from '#lib/integrations/Source.svelte';
 	import { basename } from '#lib/paths.ts';
@@ -157,7 +157,7 @@
 					<label for="{id}-draft">Message</label>
 					<TextArea id="{id}-draft" bind:value={draft.message} rows={2} maxlength={500} required />
 				{:else}
-					<p>To change what it does, ask {automation.assistant ? nameOf(automation.assistant) : 'a Chat in this Project'}.</p>
+					<p>To change what it does, ask {automation.assistant ? 'Home' : 'a Chat in this Project'}.</p>
 				{/if}
 				<Schedule {automation} bind:draft={draft.schedule} schedule={changed(draft.was, draft.schedule)} label={warning ? 'Warning time' : 'Time'} />
 				<Destination label="Deliver to" automation={automation.id} current={report?.to} devices bind:quiet={() => draft!.quiet, (quiet) => (draft!.quiet = quiet)} bind:to={() => draft!.to, (to) => ((draft!.to = to), (draft!.aimed = true))} />
@@ -211,7 +211,7 @@
 					{:else if analysis}Starts a new Chat to write a report, only if something changed since the last one that reached you. It can read and do nothing else.
 						{#if report}Leaves it in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}.
 						{:else}It arrives on your Devices.{/if}
-					{:else if prompt?.to.kind === 'linked'}Sends {placeName(prompt.to)} this message on behalf of {nameOf(automation.assistant)} once its turn ends, unless you took that Chat over. {prompt.reopen ? 'Reopens the Chat if it’s closed.' : 'Not sent if the Chat is closed or its Agent isn’t running.'}
+					{:else if prompt?.to.kind === 'linked'}Sends {placeName(prompt.to)} this message on behalf of Home once its turn ends, unless you took that Chat over. {prompt.reopen ? 'Reopens the Chat if it’s closed.' : 'Not sent if the Chat is closed or its Agent isn’t running.'}
 						{#if report}Notes it in {placeName(report.to)}{report.push ? ' and notifies your Devices' : ''}.
 						{:else if automation.delivery.kind === 'devices'}Notifies you on your Devices of how it went.
 						{:else}Tells you only if something goes wrong.{/if}
@@ -225,9 +225,9 @@
 					<dt>Instructions</dt>
 					<dd class="words">{analysis.instructions}</dd>
 					<dt>Reads</dt>
-					<dd>{analysis.thread ? 'Conversations and files across this Project and its local worktrees' : analysis.project ? `Conversations and files of ${basename(analysis.project.path, hostInfo())} and its worktrees` : `Only what ${nameOf(automation.assistant)} may read`}</dd>
+					<dd>{analysis.project ? `Conversations and files of ${basename(analysis.project.path, hostInfo())} and its worktrees` : `Only what Home may read`}</dd>
 					<dt>Rig</dt>
-					<dd>{analysis.rig ?? `${rig ? `${rig}, the` : 'The'} one ${nameOf(automation.assistant)} starts Threads on`}</dd>
+					<dd>{analysis.rig ?? `${rig ? `${rig}, the` : 'The'} one Home starts Threads on`}</dd>
 					{#if automation.coveredUntil !== undefined}
 						<dt>Reported</dt>
 						<dd>Up to {when(automation.coveredUntil, zone)}</dd>
@@ -348,7 +348,7 @@
 				{/if}
 				{#if expanded && past?.next}<Button variant="ghost" onclick={() => load(past!.next)}>Show more</Button>{/if}
 				{#if automation.occurrences > 1}<Button variant="ghost" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>{expanded ? 'Hide history' : 'History'}</Button>{/if}
-				{#if integrations.length === 1}<Button variant="ghost" onclick={() => ((automationsView.open = false), openIntegrations(automation.assistant, integrations[0].integration))}>Integration</Button>{/if}
+				{#if integrations.length === 1}<Button variant="ghost" onclick={() => ((automationsView.open = false), openIntegrations(integrations[0].integration))}>Integration</Button>{/if}
 				{#if inChat}<span class="all"><Button variant="ghost" onclick={() => openAutomations(automation.id)}>All Automations</Button></span>{/if}
 			</div>
 		{/if}

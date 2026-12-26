@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { nameOf } from '#lib/assistants.svelte.ts';
+
 	import { ago } from '#lib/chat/sessions.ts';
 	import { rigs } from '#lib/config.svelte.ts';
 	import { consolidate, memoryView, type Consent, type Consolidation } from '#lib/memory.svelte.ts';
@@ -12,7 +12,6 @@
 	let { consolidation, onchange }: { consolidation: Consolidation; onchange(): Promise<void> } = $props();
 
 	const id = $props.id();
-	const who = $derived(nameOf(memoryView.assistant));
 	const spans = { 1: '24 hours', 7: '7 days', 30: '30 days' };
 	const outcomes = { learned: 'Learned', corrected: 'Corrected', suggested: 'Left for you to decide' };
 	let draft = $state<Consent & { revision: number }>();
@@ -30,7 +29,7 @@
 		busy = action;
 		error = undefined;
 		try {
-			await consolidate(memoryView.assistant, action === 'allow' ? { action, ...$state.snapshot(draft!) } : { action });
+			await consolidate(action === 'allow' ? { action, ...$state.snapshot(draft!) } : { action });
 			draft = undefined;
 		} catch (caught) {
 			error = (caught as Error).message;
@@ -52,7 +51,7 @@
 
 <section aria-labelledby="{id}-title">
 	<h3 id="{id}-title">Memory consolidation</h3>
-	<p>{who} can also learn in the background from what you write to it. A pass sends your new messages in its Threads, and memories they may touch, to a Rig you choose. It never sends Temporary Threads, other Chats or anything from before you turn this on, and it can’t change {who}’s identity or permissions.</p>
+	<p>Home can also learn in the background from what you write to it. A pass sends your new messages in its Threads, and memories they may touch, to a Rig you choose. It never sends Temporary Threads, other Chats or anything from before you turn this on, and it can’t change Home’s identity or permissions.</p>
 	<Card element="div">
 		<div class="card">
 			<div class="status" role="status">

@@ -3,12 +3,12 @@
 
 use std::{collections::{HashMap, HashSet}, io, sync::Arc, time::Duration};
 
-use axum::{Json, extract::{Path as Param, Query, State}, http::StatusCode};
+use axum::{Json, extract::{Path as Param, State}, http::StatusCode};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Assistants, briefing::{self, DAY}, integrations::{Whose, keeper}, learning, memory::{self, Basis, Category, Evidence, Fact, Note, Origin, facts, named, refuse, refused, settled, squash}, new_id, recall, scope::{self, Source}};
+use super::{Assistants, briefing::{self, DAY}, integrations::home, learning, memory::{self, Basis, Category, Evidence, Fact, Note, Origin, facts, named, refuse, refused, settled, squash}, new_id, recall, scope::{self, Source}};
 use crate::{AppState, automations::{Automations, delivery::Conversations}, chats::{Item, Tokens, errand::{self, Closing, Ended, Errand}, sessions::SessionKey}, config::Rig, files::{self, Failure}, holder::Owner};
 
 const HOUR: i64 = 60 * 60 * 1000;
@@ -393,7 +393,7 @@ impl Assistants {
     async fn overtaken(&self, assistant: &str, claim: &Claim) {
         let mut changed = self.subscribe();
         let holds = |listed: &Arc<Vec<super::Assistant>>| listed.iter().any(|other| other.id == assistant && other.scope_revision == claim.scope && other.consent == Some(claim.consent));
-        if changed.wait_for(|listed| !holds(listed)).await.is_err() { std::future::pending().await }
+        if changed.wait_for(|roster| !holds(&roster.assistants)).await.is_err() { std::future::pending().await }
     }
 
     /// Learns from an answer, moves past the messages it came from and settles the pass, all at once or not at all.
@@ -600,8 +600,8 @@ fn suggestions(db: &Connection, assistant: &str) -> rusqlite::Result<Vec<Suggest
         .query_map([assistant], |row| Ok(Suggestion { memory: row.get(0)?, revision: row.get(1)?, content: row.get(2)?, suggested: row.get(3)?, pinned: row.get(4)?, source: row.get(5)?, label: row.get(6)? }))?.collect()
 }
 
-pub async fn inspect(State(state): State<AppState>, Query(whose): Query<Whose>) -> Result<Json<View>, Failure> {
-    let assistant = whose.find(&state)?;
+pub async fn inspect(State(state): State<AppState>) -> Result<Json<View>, Failure> {
+    let assistant = home(&state)?;
     let db = state.assistants.db.lock().unwrap();
     let read = || -> rusqlite::Result<View> {
         let (last, suggestions) = (last(&db, &assistant)?, suggestions(&db, &assistant)?);
@@ -626,8 +626,8 @@ pub enum Choice {
     Off,
 }
 
-pub async fn choose(State(state): State<AppState>, Query(whose): Query<Whose>, Json(choice): Json<Choice>) -> Result<StatusCode, Failure> {
-    let assistant = whose.find(&state)?;
+pub async fn choose(State(state): State<AppState>, Json(choice): Json<Choice>) -> Result<StatusCode, Failure> {
+    let assistant = home(&state)?;
     let conflict = |reason: String| (StatusCode::CONFLICT, reason);
     if let Choice::Allow { rig, turns, days, .. } = &choice {
         if !TURNS.contains(turns) || !PERIODS.contains(days) { return Err((StatusCode::BAD_REQUEST, "Choose 1 to 50 turns in 1, 7 or 30 days.".to_owned())); }
@@ -661,7 +661,7 @@ pub struct Decision {
 }
 
 pub async fn decide(State(state): State<AppState>, Param(id): Param<String>, Json(decision): Json<Decision>) -> Result<StatusCode, Failure> {
-    let assistant = keeper(&state, "facts", &id)?;
+    let assistant = home(&state)?;
     settled(state.assistants.teach(&assistant, move |db, assistant| {
         let found = db.query_row("SELECT source, message, label, thread, epoch FROM suggestions WHERE fact = ? AND content = ?", [&id, &decision.suggested],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, Option<i64>>(4)?))).optional()?;

@@ -32,11 +32,9 @@
 		onopen(): void;
 		onclose(): void;
 		onfile(path: string, cursor?: Cursor): void;
-		/** Whether the user must first settle where a Thread acts. Runs `proceed` once they have. */
-		divert?(proceed: () => void): boolean;
 	};
 
-	let { device, chat, items, status, failed, project, age, lead, onopen, onclose, onfile, divert }: Props = $props();
+	let { device, chat, items, status, failed, project, age, lead, onopen, onclose, onfile }: Props = $props();
 
 	const id = untrack(() => chat.id);
 	const heldDevice = untrack(() => device);
@@ -71,15 +69,13 @@
 
 	function reply(text: string) {
 		if (!text.trim() || !live) return false;
-		if (divert?.(() => reply(text) && composer?.clear())) return false;
 		heldDevice.send({ type: 'chat.send', chatId: id, text, queue: false });
 		onclose();
 		return true;
 	}
 
 	function answer(requestId: string, answer: Answer) {
-		const respond = () => heldDevice.send({ type: 'chat.answer', chatId: id, requestId, answer });
-		if (('allow' in answer && !answer.allow) || !divert?.(respond)) respond();
+		heldDevice.send({ type: 'chat.answer', chatId: id, requestId, answer });
 	}
 
 	function openLink(event: MouseEvent) {

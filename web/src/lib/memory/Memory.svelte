@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { home, nameOf, revisions } from '#lib/assistants.svelte.ts';
+	import { revisions } from '#lib/assistants.svelte.ts';
 	import { automations } from '#lib/automations.svelte.ts';
 	import { rigs } from '#lib/config.svelte.ts';
 	import { consolidation, exportMemory, known, meaning, memoryView, reconcile, type Consolidation, type Draft, type Fact, type Known } from '#lib/memory.svelte.ts';
@@ -21,9 +21,8 @@
 	let busy = $state<'adopt' | 'restore'>();
 	let drafts = $state<Record<string, { fact: Fact; draft: Draft } | undefined>>({});
 	let requests = 0;
-	const who = $derived(nameOf(memoryView.assistant));
 	/** Only Home recalls by meaning. */
-	const recalling = $derived(!memoryView.assistant || memoryView.assistant === home()?.id ? meaning() : undefined);
+	const recalling = $derived(meaning());
 	const changes = $derived(revisions('taught', 'scopeRevision', 'consolidated'));
 	const lost = $derived(Object.values(drafts).flatMap((edit) => (edit && !view?.facts.some(({ id }) => id === edit.fact.id) ? [edit.fact] : [])));
 	const fact = $derived([...(view?.facts ?? []), ...lost].find(({ id }) => id === memoryView.id));
@@ -33,14 +32,14 @@
 	const suggestions = $derived((consolidated?.suggestions ?? []).filter(({ memory }) => !alone || memory === fact?.id));
 	const facts = $derived(fact ? [fact] : document ? [] : [...lost, ...(view?.facts ?? [])]);
 	const groups = $derived([
-		{ title: 'Core memory', core: true, rows: facts.filter(({ core }) => core), empty: `Nothing yet. Ask ${who} to remember something.` },
+		{ title: 'Core memory', core: true, rows: facts.filter(({ core }) => core), empty: `Nothing yet. Ask Home to remember something.` },
 		{ title: 'Long-term memory', core: false, rows: facts.filter(({ core }) => !core), empty: '' }
 	].filter(({ rows, empty }) => rows.length || (empty && !alone)));
 
 	async function load() {
 		const request = ++requests;
 		try {
-			const [found, state] = await Promise.all([known(memoryView.assistant), consolidation(memoryView.assistant)]);
+			const [found, state] = await Promise.all([known(), consolidation()]);
 			if (request === requests) ((view = found), (consolidated = state), (error = undefined));
 		} catch (caught) {
 			if (request === requests) error = (caught as Error).message;
@@ -58,7 +57,7 @@
 		busy = adopt ? 'adopt' : 'restore';
 		let failed: string | undefined;
 		try {
-			await reconcile(memoryView.assistant, view!.outside!.digest, view!.taught, adopt);
+			await reconcile(view!.outside!.digest, view!.taught, adopt);
 		} catch (caught) {
 			failed = (caught as Error).message;
 		}
@@ -71,7 +70,7 @@
 <div class="view">
 	{#if error}<InlineWarning role="alert">{error}</InlineWarning>{/if}
 	{#if view}
-		{#if !alone}<p>{who} brings this to every Thread but Temporary ones, on any Rig, and other Chats never see it. No memory gives {who} permission to act or starts anything.</p>{/if}
+		{#if !alone}<p>Home brings this to every Thread but Temporary ones, on any Rig, and other Chats never see it. No memory gives Home permission to act or starts anything.</p>{/if}
 		{#if (view.outside && !alone) || suggestions.length}
 			<section aria-label="Needs review">
 				<h3>Needs review</h3>
@@ -80,7 +79,7 @@
 					{@const { changes } = view.outside}
 					<Card element="div" role="group" aria-label="MEMORY.md">
 						<div class="review">
-							<InlineWarning><code title={view.path}>MEMORY.md</code> was changed outside Stampede. {who} still uses what is below.{changes ? '' : ' Stampede can’t read the file as text.'}</InlineWarning>
+							<InlineWarning><code title={view.path}>MEMORY.md</code> was changed outside Stampede. Home still uses what is below.{changes ? '' : ' Stampede can’t read the file as text.'}</InlineWarning>
 							{#if changes}
 								<ul>
 									{#each changes as change}
@@ -112,7 +111,7 @@
 			<section aria-label={title}>
 				<h3>{title}</h3>
 				{#if core && !alone}<p>Pinned memories first, then the most important that fit. {view.used.toLocaleString()} of {view.limit.toLocaleString()} characters used.</p>
-				{:else if !alone}<p>{who} recalls these when a message shares words{recalling?.state === 'ready' ? ' or meaning' : ''} with them, and can search them. Its guesses stay here until you confirm them.</p>{/if}
+				{:else if !alone}<p>Home recalls these when a message shares words{recalling?.state === 'ready' ? ' or meaning' : ''} with them, and can search them. Its guesses stay here until you confirm them.</p>{/if}
 				{#if rows.length}
 					<ul class="facts">
 						{#each rows as fact (fact.id)}
@@ -126,10 +125,10 @@
 		{#if !alone && recalling}<MeaningCard meaning={recalling} />{/if}
 		<div class="actions">
 			{#if alone}<Button onclick={() => (memoryView.id = undefined)}>Show everything</Button>
-			{:else}<Button onclick={() => exportMemory(memoryView.assistant)}>Export as Markdown</Button>{/if}
+			{:else}<Button onclick={() => exportMemory()}>Export as Markdown</Button>{/if}
 		</div>
 	{:else if !error}
-		<Loading label="Loading what {who} knows…" />
+		<Loading label="Loading what Home knows…" />
 	{/if}
 </div>
 

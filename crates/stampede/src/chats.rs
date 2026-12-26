@@ -3,6 +3,7 @@ pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod copilot;
 mod delegation;
+pub(crate) mod general;
 pub(crate) mod errand;
 mod terminal_tools;
 pub(crate) mod holder;
@@ -1410,8 +1411,8 @@ pub enum Lifecycle {
     Missing(String, sessions::SessionKey),
     /// The Chat waits on the user, or finished a turn with nothing of it still running, as `called` says.
     Called(Box<Chat>),
-    /// A message waits because the checkout its Thread works in is gone or was replaced.
-    Adrift(String),
+    /// A Side question no longer keeps the Chat busy.
+    SideSettled(String),
     /// Main's checkout changed, or couldn't be verified.
     Moved(String),
 }
@@ -1419,7 +1420,7 @@ pub enum Lifecycle {
 impl Lifecycle {
     pub fn chat(&self) -> &str {
         match self {
-            Lifecycle::Status(chat, _) | Lifecycle::Session(chat, _) | Lifecycle::Notice(chat, _) | Lifecycle::Missing(chat, _) | Lifecycle::Adrift(chat) | Lifecycle::Moved(chat) => chat,
+            Lifecycle::Status(chat, _) | Lifecycle::Session(chat, _) | Lifecycle::Notice(chat, _) | Lifecycle::Missing(chat, _) | Lifecycle::SideSettled(chat) | Lifecycle::Moved(chat) => chat,
             Lifecycle::Ended(chat) | Lifecycle::Called(chat) => &chat.id,
         }
     }
@@ -1459,6 +1460,7 @@ struct Entry {
     overstep: watch::Sender<Option<String>>,
     /// Takes this entry's place in a restarted Chat, and starts its Agent once this one's has stopped.
     successor: OnceLock<Arc<Entry>>,
+    predecessor: Option<watch::Sender<bool>>,
     /// Set by the first prompt that waits on a "before" Snapshot; every later prompt follows it in order.
     prompts: OnceLock<UnboundedSender<Prompt>>,
 }
@@ -1480,7 +1482,7 @@ impl Entry {
             driver: OnceLock::new(),
             storage: OnceLock::new(),
             started: watch::Sender::new(None),
-            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), overstep: watch::Sender::new(None), successor: OnceLock::new(), prompts: OnceLock::new(),
+            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), overstep: watch::Sender::new(None), successor: OnceLock::new(), predecessor: None, prompts: OnceLock::new(),
         }
     }
 
@@ -2345,6 +2347,10 @@ impl Chats {
     }
 
     async fn launch(self: &Arc<Self>, entry: &Arc<Entry>) -> io::Result<()> {
+        if let Some(stopping) = &entry.predecessor {
+            let mut prior = stopping.subscribe();
+            prior.wait_for(|stopping| !stopping).await.map_err(io::Error::other)?;
+        }
         let source = entry.chat.lock().unwrap().clone();
         let rigs = self.config.borrow().rigs.clone();
         let (agent, store, name) = (source.agent, source.session_store.clone(), source.rig.clone());
@@ -2427,36 +2433,11 @@ impl Chats {
     fn send_if_idle(&self, entry: &Arc<Entry>, transcript: &mut Transcript) {
         if transcript.reported != Status::Done || !transcript.requests.is_empty() { return; }
         let mut chat = entry.chat.lock().unwrap();
-        if !chat.closing && chat.location_error.is_none() && !chat.queued.is_empty() && !self.adrift(&chat) {
+        if !chat.closing && chat.location_error.is_none() && !chat.queued.is_empty() {
             let text = chat.queued.remove(0);
             let images = if chat.queued_images.is_empty() { Vec::new() } else { chat.queued_images.remove(0) };
             self.queued(entry, chat);
             self.send_prompt(entry, transcript, &text, &images, true);
-        }
-    }
-
-    /// Whether a Chat holds a Thread whose checkout is gone or was replaced, so nothing may reach its Agent until the user chooses another.
-    fn adrift(&self, chat: &Chat) -> bool {
-        if chat.parent.is_some() || !matches!(chat.owner, Owner::Assistant(_)) { return false; }
-        let adrift = self.catalogue().and_then(|sessions| crate::assistants::target::lost(&self.data_dir, sessions.host(), &chat.id).map_err(io::Error::other))
-            .unwrap_or_else(|error| { eprintln!("cannot check a Thread's target: {error}"); true });
-        if adrift { let _ = self.lifecycle.send(Lifecycle::Adrift(chat.id.clone())); }
-        adrift
-    }
-
-    /// Sends what waited for a Thread's checkout.
-    pub fn release(self: &Arc<Self>, id: &str) {
-        let Some(entry) = self.get(id) else { return };
-        let mut transcript = entry.transcript.lock().unwrap();
-        let dormant = {
-            let chat = entry.chat.lock().unwrap();
-            if chat.closing || chat.ended.is_some() || chat.gone || chat.queued.is_empty() || self.adrift(&chat) { return; }
-            chat.dormant
-        };
-        if !dormant { return self.send_if_idle(&entry, &mut transcript); }
-        if Self::begin(&entry, &mut transcript) {
-            drop(transcript);
-            self.wake(entry);
         }
     }
 
@@ -2906,7 +2887,7 @@ impl Chats {
             capabilities: Mutex::default(),
             driver: OnceLock::from(driver),
             started: watch::Sender::new(None),
-            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), overstep: watch::Sender::new(None), successor: OnceLock::new(), prompts: OnceLock::new(),
+            side: Mutex::default(), handoff: Mutex::default(), forgotten: Default::default(), overstep: watch::Sender::new(None), successor: OnceLock::new(), predecessor: None, prompts: OnceLock::new(),
         });
         let _ = fs::create_dir_all(folder(&self.data_dir, &entry.chat.lock().unwrap().id));
         self.chats.lock().unwrap().push(Arc::clone(&entry));
@@ -3115,7 +3096,7 @@ impl Chats {
                         transcript.items.last(),
                         Some(Item::Notice { notice: Notice::Interrupted | Notice::Limit, .. })
                     );
-                    if status == Status::Done && chat.location_error.is_none() && !chat.queued.is_empty() && !cut_off && !self.adrift(&chat) {
+                    if status == Status::Done && chat.location_error.is_none() && !chat.queued.is_empty() && !cut_off {
                         let text = chat.queued.remove(0);
                         let images = if chat.queued_images.is_empty() { Vec::new() } else { chat.queued_images.remove(0) };
                         self.queued(&entry, chat);
@@ -3305,9 +3286,11 @@ impl Chats {
             let pending: Vec<_> = transcript.questions.keys().chain(transcript.websites.keys()).cloned().collect();
             for request in pending { self.resolve(&mut transcript, &id, &request); }
         }
-        match entry.successor.get() {
-            Some(next) => if self.get(&id).is_some_and(|open| Arc::ptr_eq(&open, next)) { self.wake(Arc::clone(next)); },
-            None => self.forget(&entry),
+        // A replacement can take the Chat’s place just before forget gets the lock.
+        if entry.successor.get().is_none() { self.forget(&entry); }
+        if let Some(next) = entry.successor.get() {
+            if let Some(stopping) = &next.predecessor { stopping.send_replace(false); }
+            else if self.get(&id).is_some_and(|open| Arc::ptr_eq(&open, next)) { self.wake(Arc::clone(next)); }
         }
     }
 
@@ -3635,10 +3618,10 @@ impl Chats {
     pub fn send_turn(&self, seen: &Chat, text: &str) -> bool {
         let Some(entry) = self.get(&seen.id) else { return false };
         let mut transcript = entry.transcript.lock().unwrap();
-        if !Self::free(&entry, &transcript) { return false; }
+        if entry.successor.get().is_some() || !Self::free(&entry, &transcript) { return false; }
         {
             let chat = entry.chat.lock().unwrap();
-            if chat.owner != seen.owner || chat.cwd != seen.cwd || self.adrift(&chat) { return false; }
+            if chat.owner != seen.owner || chat.cwd != seen.cwd { return false; }
         }
         self.send_prompt(&entry, &mut transcript, text, &[], false);
         true
@@ -3666,6 +3649,10 @@ impl Chats {
         if !Image::all_valid(images) || (text.trim().is_empty() && images.is_empty()) { return; }
         let Some(entry) = self.get(id) else { return };
         let mut transcript = entry.transcript.lock().unwrap();
+        if entry.successor.get().is_some() {
+            drop(transcript);
+            return self.send_message(id, text, queue, images, relay_errors);
+        }
         let mut chat = entry.chat.lock().unwrap();
         if chat.dormant && (chat.location_error.is_some() || chat.ended.is_some() || chat.gone || chat.closing) { return; }
         if chat.dormant {
@@ -3673,9 +3660,8 @@ impl Chats {
             while chat.queued_images.len() < chat.queued.len() { chat.queued_images.push(Vec::new()); }
             chat.queued.push(text.to_owned());
             chat.queued_images.push(images.to_vec());
-            let adrift = self.adrift(&chat);
             self.queued(&entry, chat);
-            if !adrift && Self::begin(&entry, &mut transcript) {
+            if Self::begin(&entry, &mut transcript) {
                 drop(transcript);
                 self.wake(entry);
             }
@@ -3687,7 +3673,7 @@ impl Chats {
             let _ = self.changed.send(Change::Chats(owner));
             chat = entry.chat.lock().unwrap();
         }
-        if chat.location_error.is_some() || queue && chat.status != Status::Done || self.adrift(&chat) {
+        if chat.location_error.is_some() || queue && chat.status != Status::Done {
             while chat.queued_images.len() < chat.queued.len() { chat.queued_images.push(Vec::new()); }
             chat.queued.push(text.to_owned());
             chat.queued_images.push(images.to_vec());
@@ -3766,7 +3752,7 @@ impl Chats {
 
     pub fn shell(&self, id: &str, command: &str) {
         if command.trim().is_empty() { return; }
-        if let Some(entry) = self.get(id) && { let chat = entry.chat.lock().unwrap(); chat.location_error.is_none() && !self.adrift(&chat) } { entry.driver().shell(command.trim(), self.config.borrow().shell.clone()); }
+        if let Some(entry) = self.get(id) && { let chat = entry.chat.lock().unwrap(); chat.location_error.is_none() } { entry.driver().shell(command.trim(), self.config.borrow().shell.clone()); }
     }
 
     /// Stops the running turn and drops what was queued behind it.
@@ -4090,13 +4076,15 @@ impl Chats {
 
     fn side_questions_changed(&self, entry: &Entry, chat: MutexGuard<'_, Chat>) {
         let progress = entry.side.lock().unwrap().progress;
+        if matches!(chat.owner, Owner::Assistant(_)) && chat.side_questions.iter().all(|side| side.state != SideState::Asking) {
+            let _ = self.lifecycle.send(Lifecycle::SideSettled(chat.id.clone()));
+        }
         let change = Change::SideQuestions { chat_id: chat.id.clone(), thread: chat.side_questions.clone(), progress };
         self.save(entry, chat);
         let _ = self.changed.send(change);
     }
 
     pub fn answer(&self, id: &str, request_id: &str, answer: Answer) {
-        if !matches!(answer, Answer::Deny { .. }) && self.get(id).is_some_and(|entry| self.adrift(&entry.chat.lock().unwrap())) { return; }
         if let Some((child, request)) = request_id.split_once('/')
             && self.get(child).is_some_and(|entry| entry.chat.lock().unwrap().parent.as_deref() == Some(id))
         {

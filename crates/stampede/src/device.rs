@@ -88,11 +88,11 @@ enum Control {
     #[serde(rename = "chat.create")]
     CreateChat { project_id: Option<String>, owner: Option<Owner>, rig: String },
     #[serde(rename = "assistant.enable")]
-    EnableAssistant { rig: String, project_id: Option<String> },
+    EnableAssistant { rig: String },
     #[serde(rename = "assistant.rig")]
     RigAssistant { assistant_id: String, rig: String, revision: i64 },
     #[serde(rename = "thread.create")]
-    CreateThread { assistant_id: String, title: String, #[serde(default)] temporary: bool, project_id: Option<String> },
+    CreateThread { assistant_id: String, title: String, rig: Option<String>, #[serde(default)] temporary: bool },
     #[serde(rename = "thread.open")]
     OpenThread { thread_id: String },
     #[serde(rename = "thread.renew")]
@@ -569,7 +569,7 @@ async fn connect(socket: WebSocket, app: AppState, local: bool) {
             },
             Ok(()) = assistant_changes.changed() => {
                 let assistants = assistant_changes.borrow_and_update().clone();
-                send(&device.outgoing, json!({ "type": "assistants.changed", "assistants": *assistants, "disabled": device.app.assistants.disabled() }));
+                send(&device.outgoing, json!({ "type": "assistants.changed", "assistants": *assistants.assistants, "projectLinks": assistants.project_links, "disabled": device.app.assistants.disabled() }));
             }
             Ok(()) = meaning_changes.changed() => device.meaning_changed(),
             Ok(()) = automation_changes.changed() => {
@@ -663,6 +663,7 @@ impl Device {
                     "terminals": self.terminals.list(),
                     "chats": self.chats.list().into_iter().map(chats::Chat::for_device).collect::<Vec<_>>(),
                     "assistants": *self.app.assistants.list(),
+                    "projectLinks": self.app.assistants.roster().project_links,
                     "disabledAssistants": self.app.assistants.disabled(),
                     "automations": *self.app.automations.list(),
                     "cloudRecovery": &*self.recovery.borrow(),
@@ -752,18 +753,18 @@ impl Device {
                     }
                 });
             }
-            Control::EnableAssistant { rig, project_id } => {
+            Control::EnableAssistant { rig } => {
                 let assistants = Arc::clone(&self.app.assistants);
-                self.assist(None, async move { assistants.enable(&rig, project_id.as_deref()).await.map(|()| None) });
+                self.assist(None, async move { assistants.enable(&rig).await.map(|()| None) });
             }
             Control::RigAssistant { assistant_id, rig, revision } => {
                 let assistants = Arc::clone(&self.app.assistants);
                 self.assist(Some(assistant_id.clone()), async move { assistants.choose_rig(&assistant_id, &rig, revision).await.map(|()| None) });
             }
-            Control::CreateThread { assistant_id, title, temporary, project_id } => {
+            Control::CreateThread { assistant_id, title, rig, temporary } => {
                 let assistants = Arc::clone(&self.app.assistants);
                 self.assist(Some(assistant_id.clone()), async move {
-                    let thread_id = assistants.create_thread(&assistant_id, &title, temporary, project_id.as_deref()).await?;
+                    let thread_id = assistants.create_thread(&assistant_id, &title, rig.as_deref(), temporary).await?;
                     Ok(Some(json!({ "type": "thread.created", "assistantId": assistant_id, "threadId": thread_id })))
                 });
             }
@@ -968,6 +969,7 @@ impl Device {
                 self.chats.answer(&chat_id, &request_id, answer);
             }
             Control::RunChat { chat_id, builtin } => {
+                if matches!(builtin, chats::Builtin::Compact) && self.app.assistants.holding(&chat_id).is_some_and(|(_, thread)| thread.default) { return; }
                 let _directing = if matches!(builtin, chats::Builtin::Rewind(_)) { self.app.assistants.instruct(&chat_id).await } else { None };
                 self.chats.run(&chat_id, builtin);
             }
