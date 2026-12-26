@@ -9,6 +9,7 @@ use crate::{chats::{self, AnsweredQuestions, Chat, Chats, Item, Lifecycle, sessi
 
 pub mod briefing;
 pub mod calls;
+pub mod consolidation;
 pub mod credentials;
 pub mod drafts;
 pub mod home;
@@ -64,6 +65,13 @@ pub struct Assistant {
     pub taught: i64,
     /// How many proposed changes to what it is wait for the user's decision.
     pub identity_proposals: i64,
+    /// Moves on with whatever its memory consolidation does or waits for.
+    pub consolidated: i64,
+    /// How many changes to its memories that consolidation suggested wait for the user's decision.
+    pub suggestions: i64,
+    /// The revision of the user's consent to consolidation, while it stands.
+    #[serde(skip)]
+    pub consent: Option<i64>,
     /// How many of its Linked Chats may be at work at once.
     pub linked_limit: usize,
     /// The model the user turned on recall by meaning with.
@@ -249,6 +257,7 @@ impl Assistants {
         self.write(move |db| {
             db.execute("UPDATE OR REPLACE integration_uses SET rig = ? WHERE rig = ?", [&name, &original])?;
             db.execute("UPDATE linked_chats SET rig = ? WHERE rig = ?", [&name, &original])?;
+            consolidation::rename_rig(db, &original, &name)?;
             db.execute("UPDATE assistants SET default_rig = ?, revision = revision + 1 WHERE default_rig = ?", [name, original]).map(|_| ())
         }).await
     }
@@ -346,7 +355,7 @@ impl Assistants {
         if thread.temporary { self.dir.join(assistant).join(TEMPORARIES).join(&thread.id) } else { self.workspace(assistant) }
     }
 
-    /// Where Chats an Assistant's Automations start work, apart from what its Threads leave.
+    /// Where the Chats its Automations and memory consolidation start work, apart from what its Threads leave.
     pub fn errand_directory(&self, assistant: &str) -> io::Result<PathBuf> {
         let directory = self.dir.join(assistant).join(TEMPORARIES).join("automations");
         private_dir(&directory)?;
@@ -562,6 +571,12 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
         transaction.pragma_update(None, "user_version", 12)?;
         transaction.commit()?;
     }
+    if version < 13 {
+        let transaction = db.transaction()?;
+        transaction.execute_batch(consolidation::TABLES)?;
+        transaction.pragma_update(None, "user_version", 13)?;
+        transaction.commit()?;
+    }
     Ok(db)
 }
 
@@ -579,9 +594,9 @@ fn session(row: &Row) -> rusqlite::Result<Option<SessionKey>> {
 }
 
 fn read(db: &Connection, host: &str) -> rusqlite::Result<Vec<Assistant>> {
-    let mut assistants = db.prepare("SELECT id, scope, default_rig, revision, scope_revision, drafted, integrated, taught, meaning, project FROM assistants WHERE enabled = 1 ORDER BY created")?;
+    let mut assistants = db.prepare("SELECT id, scope, default_rig, revision, scope_revision, drafted, integrated, taught, meaning, project, consolidated FROM assistants WHERE enabled = 1 ORDER BY created")?;
     let mut threads = db.prepare("SELECT id, title, is_default, chat, began, temporary, target_project FROM threads WHERE assistant = ? ORDER BY is_default DESC, created, rowid")?;
-    let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, scope_revision: row.get(4)?, drafted: row.get(5)?, integrated: row.get(6)?, taught: row.get(7)?, meaning: row.get(8)?, project: row.get(9)?, proposals: 0, identity_proposals: 0, linked_limit: linked::LIMIT, threads: Vec::new(), excluded: Vec::new() }))?
+    let assistants = assistants.query_map([], |row| Ok(Assistant { id: row.get(0)?, scope: row.get(1)?, default_rig: row.get(2)?, revision: row.get(3)?, scope_revision: row.get(4)?, drafted: row.get(5)?, integrated: row.get(6)?, taught: row.get(7)?, meaning: row.get(8)?, project: row.get(9)?, consolidated: row.get(10)?, proposals: 0, identity_proposals: 0, suggestions: 0, consent: None, linked_limit: linked::LIMIT, threads: Vec::new(), excluded: Vec::new() }))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     assistants.into_iter().map(|assistant| {
         let excluded = scope::excluded(db, &assistant.id)?;
@@ -589,7 +604,7 @@ fn read(db: &Connection, host: &str) -> rusqlite::Result<Vec<Assistant>> {
             let id: String = row.get(0)?;
             Ok(Thread { sessions: links(db, &id)?, copied: scope::copied(db, &id, &excluded)?, linked: linked::of(db, &id)?, id, title: row.get(1)?, default: row.get(2)?, chat_id: row.get(3)?, began: Began::named(row.get(4)?), temporary: row.get(5)?, target: target::stored(row, 6)?.map(|proof| Target::of(proof, host)) })
         })?.collect::<rusqlite::Result<_>>()?;
-        Ok(Assistant { threads, excluded, proposals: integrations::waiting(db, &assistant.id)?, identity_proposals: identity::waiting(db, &assistant.id)?, ..assistant })
+        Ok(Assistant { threads, excluded, proposals: integrations::waiting(db, &assistant.id)?, identity_proposals: identity::waiting(db, &assistant.id)?, suggestions: consolidation::suggested(db, &assistant.id)?, consent: consolidation::consent(db, &assistant.id)?, ..assistant })
     }).collect()
 }
 

@@ -1106,7 +1106,7 @@ fn write_entries(file: &Path, entries: &[Value]) {
 }
 
 /// Has the next Agent on the `writer` Rig do `first`, then answer with `report`.
-fn writer(root: &Path, first: &[Value], report: &str) {
+pub fn writer(root: &Path, first: &[Value], report: &str) {
     let said = |event: Value| json!({ "stdout": { "type": "stream_event", "event": event } });
     let mut entries = vec![
         json!({ "stdin": { "type": "control_request", "request_id": "init", "request": { "subtype": "initialize" } } }),
@@ -1122,13 +1122,13 @@ fn writer(root: &Path, first: &[Value], report: &str) {
         said(json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } })),
         said(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": report } })),
         said(json!({ "type": "content_block_stop", "index": 0 })),
-        json!({ "stdout": { "type": "result", "subtype": "success" } }),
+        json!({ "stdout": { "type": "result", "subtype": "success", "modelUsage": { "fake": { "inputTokens": 900, "outputTokens": 40 } } } }),
     ]);
     write_entries(&root.join("writer.jsonl"), &entries);
 }
 
 /// Every prompt an Agent on the `writer` Rig was sent.
-fn prompts(root: &Path) -> Vec<String> {
+pub fn prompts(root: &Path) -> Vec<String> {
     let received = fs::read_to_string(root.join("received.jsonl")).unwrap_or_default();
     received.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).filter(|message| message["type"] == "user").map(|message| {
         let content = &message["message"]["content"];
@@ -1342,7 +1342,7 @@ pub async fn act(server: &Server, id: &str, action: Value) -> Result<(), String>
     answered(reqwest::Client::new().post(format!("http://127.0.0.1:{}/api/automations/{id}", server.port)), action).await
 }
 
-async fn put(server: &Server, paused: bool) {
+pub async fn put(server: &Server, paused: bool) {
     answered(reqwest::Client::new().put(format!("http://127.0.0.1:{}/api/automations/paused", server.port)), json!(paused)).await.unwrap();
 }
 

@@ -76,6 +76,38 @@ export type Meaning = { model: { key: string; name: string; author: string; lice
 	/** The user wants it, but only shared words count for now. */
 	| { state: 'unavailable'; reason: string }
 );
+/** What the user lets consolidation spend: up to `turns` in any `days`, on one Rig. */
+export type Consent = { rig: string; turns: number; days: 1 | 7 | 30 };
+/** A change that would replace a memory the user settled, or that changed while a pass ran. */
+export type Suggestion = { memory: string; revision: number; content: string; suggested: string; pinned: boolean; source: string; label: string };
+/** How an Assistant's memory consolidation stands. It has no Rig or limit before the user first gives them. */
+export type Consolidation = Partial<Consent> & {
+	status: 'off' | 'on' | 'paused';
+	revision: number;
+	used: number;
+	/** When the limit allows another turn, once it is used up. */
+	freeAt?: number;
+	/** New messages no pass has read. */
+	waiting: number;
+	nextAt?: number;
+	running: boolean;
+	/** What keeps the next pass from starting, besides the limit. */
+	blocked?: string;
+	/** Whether it stopped trying after several failures. */
+	held: boolean;
+	last?: {
+		state: 'learned' | 'failed' | 'stopped' | 'interrupted';
+		at: number;
+		rig: string;
+		spent: boolean;
+		messages: number;
+		tokens?: { input: number; output: number };
+		problem?: string;
+		/** Without `content` once the memory changed again. */
+		changes: { kind: 'learned' | 'corrected' | 'suggested'; memory: string; content?: string }[];
+	};
+	suggestions: Suggestion[];
+};
 /** An unsaved correction, and what the text it corrects said when it began. */
 export type Draft = { text: string; was: string };
 
@@ -99,6 +131,10 @@ export function openMemory(assistant?: string, id?: string) {
 
 export async function known(assistant?: string): Promise<Known> {
 	return json(await fetch(of('/api/home/memory', assistant)));
+}
+
+export async function consolidation(assistant?: string): Promise<Consolidation> {
+	return json(await fetch(of('/api/home/memory/consolidation', assistant)));
 }
 
 export async function standing(id: string): Promise<Standing> {
@@ -130,6 +166,12 @@ export const reconcile = (assistant: string | undefined, digest: string, taught:
 
 /** Turns recall by meaning on with the model on screen, downloading it if need be, or off, which removes it. */
 export const recallByMeaning = (model: string | null) => send('PUT', 'memory/meaning', { model });
+
+/** Allows consolidation in place of the consent at `revision`, holds it off, or ends it along with what waits for it. */
+export const consolidate = (assistant: string | undefined, choice: ({ action: 'allow'; revision: number } & Consent) | { action: 'pause' | 'resume' | 'off' }) => send('POST', of('memory/consolidation', assistant), choice);
+
+/** Takes over a suggestion in place of the memory on screen, or drops it. */
+export const settleSuggestion = ({ memory, revision, suggested }: Suggestion, accept: boolean) => send('POST', `memory/suggestions/${memory}`, { revision, suggested, accept });
 
 export function exportMemory(assistant?: string) {
 	const link = document.createElement('a');

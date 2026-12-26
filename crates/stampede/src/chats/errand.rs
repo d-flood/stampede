@@ -1,4 +1,4 @@
-//! A Chat an Automation starts for one answer. It may look across Projects and do nothing else, whatever its Agent is told or asks for.
+//! A Chat Stampede starts for one answer. It may look across Projects at most and do nothing else, whatever its Agent is told or asks for.
 
 use std::{io, path::Path, sync::Arc};
 
@@ -12,12 +12,17 @@ use crate::{assistants::home, config::{Agent, Rig}, holder::Owner};
 pub const TOOL: &str = home::TOOL;
 pub const ONLY: &str = "This Chat may only read with `home_projects`. The user approved nothing else.";
 
+pub const NOTHING: &str = "This Chat may only answer. The user approved no tools for it.";
+
 /// What such a Chat may read: its Assistant's Projects as they were at `revision`, or only one of them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Errand {
     pub revision: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// It reads nothing but its prompt, for a memory consolidation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alone: bool,
 }
 
 /// How one ended.
@@ -30,14 +35,31 @@ pub enum Ended {
 
 /// Why a Rig can't be held to an errand, if it can't.
 pub fn unfit(rig: &Rig) -> Option<String> {
-    if rig.agent == Agent::Antigravity { return Some(format!("{} can't be kept from using its own tools, so it can't run a read-only analysis. Choose another Rig.", rig.name)); }
-    rig.disabled_tools.iter().any(|tool| tool == TOOL).then(|| format!("Looking across Projects is turned off for {}. Turn it on or choose another Rig.", rig.name))
+    let disabled = || rig.disabled_tools.iter().any(|tool| tool == TOOL).then(|| format!("Looking across Projects is turned off for {}. Turn it on or choose another Rig.", rig.name));
+    unconfined(rig, "run a read-only analysis").or_else(disabled)
+}
+
+/// Why a Rig can't be kept from acting while it does `work`, if it can't.
+pub fn unconfined(rig: &Rig, work: &str) -> Option<String> {
+    (rig.agent == Agent::Antigravity).then(|| format!("{} can't be kept from using its own tools, so it can't {work}. Choose another Rig.", rig.name))
+}
+
+/// Ends an errand's Chat however its work ends.
+pub struct Closing {
+    pub chats: Arc<Chats>,
+    pub id: String,
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        self.chats.end(&self.id);
+    }
 }
 
 impl Chats {
-    pub async fn start_errand(self: &Arc<Self>, owner: Owner, cwd: &Path, rig: &Rig, automation: &str, errand: Errand) -> io::Result<Chat> {
+    pub async fn start_errand(self: &Arc<Self>, owner: Owner, cwd: &Path, rig: &Rig, parent: &str, errand: Errand) -> io::Result<Chat> {
         let rig = Rig { mode: rig.agent.modes().first().map(|mode| (*mode).to_owned()), ..rig.clone() };
-        self.start_ready(owner, cwd, &rig, Seed { errand: Some(errand), ..Seed::default() }, Some(automation.to_owned())).await
+        self.start_ready(owner, cwd, &rig, Seed { errand: Some(errand), ..Seed::default() }, Some(parent.to_owned())).await
     }
 
     /// Sends an errand's only prompt and waits for its answer, or for the first sign that it wants more than it may have.

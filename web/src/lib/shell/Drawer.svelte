@@ -457,19 +457,19 @@
 		<span class="fill"></span>
 		{#if at !== 'tabs' && assistant}
 			{@const integrations = assistant.proposals ?? 0}
-			{@const identity = assistant.identityProposals ?? 0}
+			{@const knowledge = (assistant.identityProposals ?? 0) + (assistant.suggestions ?? 0)}
 			{#if form() === 'phone'}
-				{@const waiting = integrations + identity}
+				{@const waiting = integrations + knowledge}
 				<Counted count={waiting} title="{waiting} to review">
-					<Menu items={[{ label: `What ${who} knows`, hint: identity ? `${identity} to review` : undefined, onselect: () => openMemory(assistant.id) }, { label: 'Integrations', hint: integrations ? `${integrations} to review` : undefined, onselect: () => openIntegrations(assistant.id) }, ...(assistant.project ? [] : [{ label: 'What Home can read', onselect: () => (choosing = true) }])]}>
+					<Menu items={[{ label: `What ${who} knows`, hint: knowledge ? `${knowledge} to review` : undefined, onselect: () => openMemory(assistant.id) }, { label: 'Integrations', hint: integrations ? `${integrations} to review` : undefined, onselect: () => openIntegrations(assistant.id) }, ...(assistant.project ? [] : [{ label: 'What Home can read', onselect: () => (choosing = true) }])]}>
 						{#snippet trigger(props)}
 							<IconButton {...props} label={waiting ? `More for ${who}, ${waiting} to review` : `More for ${who}`}><DotsThree /></IconButton>
 						{/snippet}
 					</Menu>
 				</Counted>
 			{:else}
-				<Counted count={identity} title="{identity} to review">
-					<IconButton label={identity ? `What ${who} knows, ${identity} to review` : `What ${who} knows`} title="What {who} knows" aria-haspopup="dialog" onclick={() => openMemory(assistant.id)}><Brain /></IconButton>
+				<Counted count={knowledge} title="{knowledge} to review">
+					<IconButton label={knowledge ? `What ${who} knows, ${knowledge} to review` : `What ${who} knows`} title="What {who} knows" aria-haspopup="dialog" onclick={() => openMemory(assistant.id)}><Brain /></IconButton>
 				</Counted>
 				<Counted count={integrations} title="{integrations} to review">
 					<IconButton label={integrations ? `Integrations, ${integrations} to review` : 'Integrations'} title="Integrations" aria-haspopup="dialog" onclick={() => openIntegrations(assistant.id)}><PuzzlePiece /></IconButton>

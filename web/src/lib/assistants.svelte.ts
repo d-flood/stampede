@@ -77,6 +77,10 @@ export type Assistant = {
 	taught?: number;
 	/** How many changes to its identity wait for the user's decision. */
 	identityProposals?: number;
+	/** Rises with whatever its memory consolidation does or waits for. */
+	consolidated?: number;
+	/** How many changes to its memories wait for the user's decision. */
+	suggestions?: number;
 };
 /** A Project Home may read, unless it or the Project `within` which it lies is excluded. */
 export type Readable = { id: string; path: string; open: boolean; excluded: boolean; within?: string };
@@ -129,7 +133,7 @@ export function drawerPlace(key: string): string | undefined {
 }
 
 /** Changes whenever one of these revisions does, in any Assistant. */
-export function revisions(...kinds: ('scopeRevision' | 'drafted' | 'integrated' | 'taught')[]): string {
+export function revisions(...kinds: ('scopeRevision' | 'drafted' | 'integrated' | 'taught' | 'consolidated')[]): string {
 	return listed.flatMap((assistant) => kinds.map((kind) => assistant[kind] ?? 0)).join();
 }
 

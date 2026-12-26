@@ -72,7 +72,7 @@ pub(super) fn routing(chat: &super::Chat) -> String {
 }
 
 fn guidance(chat: Option<&super::Chat>, data_dir: Option<&Path>) -> String {
-    if chat.is_some_and(|chat| chat.errand.is_some()) { return templates::ERRAND.to_owned(); }
+    if let Some(errand) = chat.and_then(|chat| chat.errand.as_ref()) { return if errand.alone { templates::CONSOLIDATION } else { templates::ERRAND }.to_owned(); }
     let disabled = chat.map_or(&[][..], |chat| chat.disabled_tools.as_slice());
     let browser_on = !off(disabled, crate::stampede_browser::TOOL) && data_dir.is_some_and(crate::stampede_browser::ready);
     let enabled = |line: &&str| {
@@ -129,8 +129,8 @@ fn unavailable(chat: &super::Chat, name: &str) -> Option<&'static str> {
     let project = matches!(chat.owner, crate::holder::Owner::Project(_));
     if off(&chat.disabled_tools, name) {
         Some(OFF)
-    } else if chat.errand.is_some() {
-        (name != super::errand::TOOL).then_some(super::errand::ONLY)
+    } else if let Some(errand) = &chat.errand {
+        if errand.alone { Some(super::errand::NOTHING) } else { (name != super::errand::TOOL).then_some(super::errand::ONLY) }
     } else if chat.parent.is_some() && super::delegation::TOOLS.contains(&name) {
         Some(DELEGATED)
     } else if name == crate::cli::TOOL && chat.duty.is_none() {

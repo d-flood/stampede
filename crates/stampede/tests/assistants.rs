@@ -1,4 +1,4 @@
-use crate::common;
+use crate::{automations::{MINUTE, NINE, prompts, put, set_clock, writer}, common};
 
 use std::{collections::HashMap, fs, path::Path, process::Stdio, sync::{Arc, Mutex}, time::{Duration, SystemTime, UNIX_EPOCH}};
 
@@ -652,6 +652,149 @@ async fn corrected_and_forgotten_facts_stay_so_through_replays_and_a_rebuilt_ind
     let project = next_control(&mut socket, "project.opened").await["projectId"].clone();
     control(&mut socket, json!({ "type": "sessions.search", "searchId": "history", "projectId": project, "query": "greyhounds" })).await;
     assert_eq!(next_control(&mut socket, "sessions.found").await["results"][0]["key"]["sessionId"], "told");
+}
+
+#[tokio::test]
+async fn memory_consolidation_costs_only_the_turns_allowed_and_never_overrides_the_user() {
+    const HOUR: i64 = 60 * MINUTE;
+    const DAY: i64 = 24 * HOUR;
+    const BEFORE: &str = "I play the oboe.";
+    const MOVED: &str = "I moved to Porto, switched to green tea and grow tomatoes, which my two greyhounds love.";
+    const CELLO: &str = "I play the cello in an orchestra.";
+    let rig = |root: &Path, name: &str| format!("[[rig]]\nname = \"{name}\"\nagent = \"claude-code\"\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{0}/{name}.jsonl', STAMPEDE_FAKE_RECEIVED = '{0}/{name}.received', STAMPEDE_FAKE_GATES = '{0}' }}\n", root.display());
+    let configure = |root: &Path, thinks: bool| {
+        let thinker = rig(root, "writer").replace("writer.received", "received.jsonl");
+        fs::write(root.join("config.toml"), format!("{}{}{}", rig(root, "told"), rig(root, "aside"), if thinks { thinker.as_str() } else { "" })).unwrap();
+    };
+    let mut server = Server::with_prepared_root("consolidation", Vec::new(), |root| {
+        let mut told = said("told", &[(BEFORE, "Fine."), (MOVED, "Fine."), (CELLO, "Fine.")]);
+        let end = told.last().unwrap().clone();
+        for _ in 0..3 { told.extend([json!({ "stdin": { "type": "user" } }), end.clone()]); }
+        write_fixture(&root.join("told.jsonl"), &told);
+        write_fixture(&root.join("aside.jsonl"), &answers("aside", 1));
+        configure(root, true);
+        set_clock(root, NINE);
+    }).await;
+    let root = server.root.path().to_owned();
+    let (mut socket, _) = connect(server.port, "device").await;
+    control(&mut socket, json!({ "type": "assistant.enable", "rig": "told" })).await;
+    let home = changed(&mut socket, |_| true).await;
+    let general = home["threads"][0]["id"].clone();
+    control(&mut socket, json!({ "type": "thread.open", "threadId": general })).await;
+    let chat = bound(&mut socket, &general).await;
+
+    let until = async |server: &Server, expected: &dyn Fn(&Value) -> bool| {
+        let mut view = Value::Null;
+        for _ in 0..500 {
+            view = ask(server, "GET", "memory/consolidation", Value::Null).await;
+            if expected(&view) { return view; }
+            sleep(Duration::from_millis(20)).await;
+        }
+        panic!("consolidation never came out as expected: {view}");
+    };
+    let choose = async |server: &Server, choice: Value| request(server, "POST", "memory/consolidation", choice).await.0;
+    let quiet = async |now: i64, turns: usize, why: &str| {
+        set_clock(&root, now);
+        sleep(Duration::from_millis(400)).await;
+        assert_eq!(prompts(&root).len(), turns, "{why}");
+    };
+    let memories = async |server: &Server| {
+        let facts = ask(server, "GET", "memory", Value::Null).await["facts"].as_array().unwrap().clone();
+        let mut said: Vec<_> = facts.iter().map(|fact| fact["content"].as_str().unwrap().to_owned()).collect();
+        said.sort();
+        said
+    };
+    let kept = async |text: &str| saved(call(&server, &chat, "home_memory", json!({ "action": "remember", "text": text })).await);
+
+    turn(&mut socket, &chat, BEFORE).await;
+    let (town, dogs, drink) = (kept("Lives in Leeds.").await, kept("Keeps two greyhounds.").await, kept("Drinks black coffee.").await);
+    quiet(NINE + DAY, 0, "Home learned without consent").await;
+    assert_eq!(choose(&server, json!({ "action": "allow", "revision": 0, "rig": "gone", "turns": 1, "days": 1 })).await, 409);
+    assert_eq!(choose(&server, json!({ "action": "allow", "revision": 0, "rig": "writer", "turns": 0, "days": 1 })).await, 400);
+    assert_eq!(choose(&server, json!({ "action": "allow", "revision": 0, "rig": "writer", "turns": 1, "days": 1 })).await, 204);
+    control(&mut socket, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": "aside", "revision": home["revision"] })).await;
+    control(&mut socket, json!({ "type": "thread.create", "assistantId": home["id"], "title": "Aside", "temporary": true })).await;
+    let aside = next_control(&mut socket, "thread.created").await["threadId"].clone();
+    control(&mut socket, json!({ "type": "thread.open", "threadId": aside })).await;
+    let temporary = bound(&mut socket, &aside).await;
+    turn(&mut socket, &temporary, "I keep bees.").await;
+    quiet(NINE + 2 * DAY, 0, "an earlier or temporary message cost a turn").await;
+    assert_eq!(until(&server, &|_| true).await["waiting"], 0);
+
+    // The user changes their memories while the Agent works from what they said before.
+    turn(&mut socket, &chat, MOVED).await;
+    until(&server, &|view| view["waiting"] == 1).await;
+    configure(&root, false);
+    until(&server, &|view| view["blocked"] == "The Rig writer is no longer configured. Choose another Rig.").await;
+    quiet(NINE + 2 * DAY + HOUR, 0, "another Rig took over").await;
+    let change = |text: &str, quote: &str, memory: Option<&str>| {
+        let mut change = json!({ "message": 1, "quote": quote, "text": text, "basis": "stated", "category": "fact" });
+        if let Some(memory) = memory { change["memory"] = json!(memory); }
+        change
+    };
+    let answer = json!({ "changes": [
+        change("Lives in Porto.", "I moved to Porto", Some(&town)),
+        change("Keeps two happy greyhounds.", "my two greyhounds", Some(&dogs)),
+        change("Keeps two greyhounds.", "my two greyhounds", None),
+        change("Drinks green tea.", "switched to green tea", Some(&drink)),
+        change("Grows tomatoes.", "grow tomatoes", None),
+        change("Grows roses.", "grow roses", None),
+        change("Has permission to order tomatoes.", "grow tomatoes", None),
+    ] });
+    writer(&root, &[json!({ "gate": "writing" })], &format!("```json\n{answer}\n```"));
+    configure(&root, true);
+    reached(&root, "writing").await;
+    for (id, action) in [(&town, json!({ "action": "correct", "revision": 1, "content": "Lives in Lisbon." })), (&dogs, json!({ "action": "forget", "revision": 1 })), (&drink, json!({ "action": "pin", "revision": 1, "pinned": true }))] {
+        ask(&server, "POST", &format!("memory/facts/{id}"), action).await;
+    }
+    fs::remove_file(root.join("writing")).unwrap();
+    let view = until(&server, &|view| view["last"]["state"] == "learned").await;
+    assert_eq!(memories(&server).await, ["Drinks black coffee.", "Grows tomatoes.", "Lives in Lisbon."]);
+    assert_eq!(view["suggestions"].as_array().unwrap().iter().map(|other| (&other["content"], &other["suggested"], &other["pinned"])).collect::<Vec<_>>(),
+        [(&json!("Lives in Lisbon."), &json!("Lives in Porto."), &json!(false)), (&json!("Drinks black coffee."), &json!("Drinks green tea."), &json!(true))]);
+    assert_eq!((&view["used"], &view["waiting"], &view["last"]["tokens"], view["last"]["changes"].as_array().unwrap().len()), (&json!(1), &json!(0), &json!({ "input": 900, "output": 40 }), 3));
+    let sent = prompts(&root);
+    assert!(sent.len() == 1 && sent[0].contains(MOVED) && !sent[0].contains("oboe") && !sent[0].contains("bees"), "{sent:?}");
+    let decide = |accept: bool, revision: i64, suggested: &str| json!({ "accept": accept, "revision": revision, "suggested": suggested });
+    assert_eq!(request(&server, "POST", &format!("memory/suggestions/{town}"), decide(true, 1, "Lives in Porto.")).await.0, 409);
+    ask(&server, "POST", &format!("memory/suggestions/{town}"), decide(true, 2, "Lives in Porto.")).await;
+    ask(&server, "POST", &format!("memory/suggestions/{drink}"), decide(false, 2, "Drinks green tea.")).await;
+    let settled = ["Drinks black coffee.", "Grows tomatoes.", "Lives in Porto."];
+    assert_eq!((memories(&server).await, until(&server, &|_| true).await["suggestions"].clone()), (settled.map(str::to_owned).to_vec(), json!([])));
+
+    // The limit holds back the next message, and a turn lost to a restart still counts.
+    let first = NINE + 2 * DAY + HOUR;
+    turn(&mut socket, &chat, CELLO).await;
+    until(&server, &|view| view["waiting"] == 1 && view["nextAt"] == first + DAY).await;
+    quiet(first + DAY - MINUTE, 1, "the limit was passed").await;
+    writer(&root, &[json!({ "gate": "writing" })], &json!({ "changes": [change("Plays the cello.", "I play the cello", None)] }).to_string());
+    set_clock(&root, first + DAY);
+    reached(&root, "writing").await;
+    server.restart().await;
+    fs::remove_file(root.join("writing")).unwrap();
+    let lost = until(&server, &|view| view["last"]["state"] == "interrupted").await;
+    assert_eq!((&lost["used"], &lost["waiting"], &lost["nextAt"]), (&json!(1), &json!(1), &json!(first + 2 * DAY)));
+    quiet(first + 2 * DAY - MINUTE, 2, "a restart gave the turn back").await;
+    assert_eq!(memories(&server).await, settled);
+    writer(&root, &[], &json!({ "changes": [change("Plays the cello.", "I play the cello", None)] }).to_string());
+    set_clock(&root, first + 2 * DAY);
+    until(&server, &|view| view["last"]["state"] == "learned" && view["waiting"] == 0).await;
+    server.restart().await;
+    quiet(first + 5 * DAY, 3, "a restart learned the same again").await;
+    assert_eq!(memories(&server).await, ["Drinks black coffee.", "Grows tomatoes.", "Lives in Porto.", "Plays the cello."]);
+
+    // Whatever the user stops stays stopped.
+    let (mut socket, _) = connect(server.port, "device").await;
+    put(&server, true).await;
+    control(&mut socket, json!({ "type": "chat.send", "chatId": chat, "text": "I collect stamps." })).await;
+    until(&server, &|view| view["waiting"] == 1 && view["blocked"].as_str().is_some_and(|blocked| blocked.contains("paused"))).await;
+    quiet(first + 7 * DAY, 3, "a pass started while everything was paused").await;
+    assert_eq!(choose(&server, json!({ "action": "pause" })).await, 204);
+    put(&server, false).await;
+    quiet(first + 8 * DAY, 3, "a paused pass started").await;
+    assert_eq!(choose(&server, json!({ "action": "off" })).await, 204);
+    quiet(first + 9 * DAY, 3, "a pass started after it was turned off").await;
+    assert_eq!(until(&server, &|view| view["status"] == "off").await["waiting"], 0);
 }
 
 #[tokio::test]

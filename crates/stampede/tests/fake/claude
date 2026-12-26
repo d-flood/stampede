@@ -202,7 +202,7 @@ if '--mcp-config' in args:
     if os.environ.get('CLAUDE_CODE_ARTIFACT') != '1':
         fail('CLAUDE_CODE_ARTIFACT is not 1')
     errand = '--tools' in args
-    if '--append-system-prompt' not in args or ('Your only tool is `home_projects`' if errand else "Claude's native Artifact tool") not in args[args.index('--append-system-prompt') + 1]:
+    if '--append-system-prompt' not in args or not any(line in args[args.index('--append-system-prompt') + 1] for line in (['Your only tool is `home_projects`', 'You have no tools'] if errand else ["Claude's native Artifact tool"])):
         fail('missing Stampede guidance')
     if '--system-prompt-snapshot' not in args or args[args.index('--system-prompt-snapshot') + 1] != 'off':
         fail('a resumed session could reuse an earlier system prompt')
