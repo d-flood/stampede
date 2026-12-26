@@ -130,6 +130,7 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
     let mut dirty = false;
     let mut ticks: u32 = 0;
     let mut next_tick = Instant::now() + TICK;
+    let mut missing = false;
     loop {
         let timeout = next_tick.saturating_duration_since(Instant::now());
         match received.recv_timeout(timeout) {
@@ -180,7 +181,9 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
         if Instant::now() >= next_tick {
             next_tick = Instant::now() + TICK;
             processes::reap(Some(agent));
-            if !closing.closing() && (!record.exists() || !crate::holder::test_owner_alive()) {
+            // Windows can briefly report a record missing while a rename replaces it.
+            let was_missing = std::mem::replace(&mut missing, !record.exists());
+            if !closing.closing() && (was_missing && missing || !crate::holder::test_owner_alive()) {
                 close(&mut closing, &mut input);
             }
             if closing.closing() && !closing.remaining() && exited {

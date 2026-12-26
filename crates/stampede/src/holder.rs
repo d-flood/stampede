@@ -395,6 +395,7 @@ fn run(
     let mut trimmed = Instant::now();
     let mut trim_pending = false;
     let mut next_tick = Instant::now() + FOREGROUND_POLL;
+    let mut missing = false;
     loop {
         let timeout = next_tick.saturating_duration_since(Instant::now());
         match received.recv_timeout(timeout) {
@@ -495,7 +496,9 @@ fn run(
             processes::reap(pid);
             #[cfg(windows)]
             if !test_owner_alive() { break; }
-            if !closing.closing() && (!files.record.exists() || !test_owner_alive()) {
+            // Windows can briefly report a record missing while a rename replaces it.
+            let was_missing = std::mem::replace(&mut missing, !files.record.exists());
+            if !closing.closing() && (was_missing && missing || !test_owner_alive()) {
                 closing.begin(DescendantKind::Terminal, CLOSING);
                 #[cfg(windows)]
                 let _ = resizes.send(None);
