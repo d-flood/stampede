@@ -321,8 +321,8 @@ pub(crate) fn extract_url(text: &str) -> Option<String> {
 
 pub(crate) fn extract_device_code(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
-    let idx = lower.find("enter code ")?;
-    let after = text[idx + "enter code ".len()..].trim_start();
+    let start = ["enter code ", "enter code: "].into_iter().find_map(|prefix| lower.find(prefix).map(|i| i + prefix.len()))?;
+    let after = &text[start..];
     let token = after.split_whitespace().next()?.trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-');
     (!token.is_empty()).then(|| token.to_owned())
 }
@@ -574,6 +574,8 @@ pub(crate) async fn opencode_oauth_login(
 
     if paste {
         on_prompt(AuthPrompt::PasteCode { url: url.clone(), prompt: instructions.clone(), notice, submitting: false });
+    } else if let Some(code) = extract_device_code(&instructions) {
+        on_prompt(AuthPrompt::DeviceCode { url: url.clone(), code });
     } else {
         let opened = if url.starts_with("https://") && host_has_display() {
             let open = url.clone();

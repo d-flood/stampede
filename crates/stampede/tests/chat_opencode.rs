@@ -206,7 +206,7 @@ async fn opencode_streams_turns_and_switches_modes_and_models() {
     let listed: Value = serde_json::from_str(&body).unwrap();
     let speeds = json!([{ "value": "standard", "label": "standard" }, { "value": "fast", "label": "fast" }]);
     assert_eq!(listed["models"], json!([
-        { "value": "opencode/big-pickle", "label": "Big Pickle", "detail": "OpenCode", "efforts": [], "speeds": [], "ultracode": false },
+        { "value": "opencode/big-pickle", "label": "Big Pickle · Free", "detail": "OpenCode", "efforts": [], "speeds": [], "ultracode": false },
         { "value": "anthropic/claude-sonnet", "label": "Claude Sonnet (Anthropic)", "efforts": ["low", "high"], "speeds": speeds, "ultracode": false },
         { "value": "openrouter/anthropic/claude-sonnet", "label": "Claude Sonnet (OpenRouter)", "efforts": [], "speeds": [], "ultracode": false },
     ]));

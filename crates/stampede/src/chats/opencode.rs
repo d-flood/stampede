@@ -163,7 +163,13 @@ impl Catalog {
             let provider = provider(model);
             let provider_name = providers.get(provider.as_str()).copied().unwrap_or(provider.as_str()).to_owned();
             let ambiguous = names.iter().filter(|other| *other == name).count() > 1;
-            let (label, detail) = if ambiguous { (format!("{name} ({provider_name})"), None) } else { ((*name).to_owned(), Some(provider_name)) };
+            let (mut label, detail) = if ambiguous { (format!("{name} ({provider_name})"), None) } else { ((*name).to_owned(), Some(provider_name)) };
+            if provider == "opencode" && !name.ends_with(" Free")
+                && let Some(cost) = model["cost"].as_array()
+                && !cost.is_empty() && cost.iter().all(|tier| tier["input"].as_f64() == Some(0.0) && tier["output"].as_f64() == Some(0.0))
+            {
+                label.push_str(" · Free");
+            }
             let speeds = listed.iter().filter(|other| other["providerID"] == model["providerID"])
                 .filter_map(|other| speed(other).filter(|(base, _)| *base == id).and_then(|(_, speed)| Some((speed.to_owned(), other["id"].as_str()?.to_owned()))))
                 .collect();
@@ -673,6 +679,18 @@ pub(crate) async fn delete_credential(data_dir: &Path, env: &BTreeMap<String, St
 
 pub(crate) async fn start_oauth(data_dir: &Path, env: &BTreeMap<String, String>, integration_id: &str, method_id: &str) -> io::Result<Value> {
     let lease = pool::acquire(data_dir, env).await?;
+    lease.daemon.connected(CATALOG).await;
+    let mut changed = lease.daemon.catalog();
+    let deadline = Instant::now() + CATALOG;
+    loop {
+        changed.borrow_and_update();
+        let integrations = lease.daemon.call(Method::GET, "/api/integration", &[], None).await?;
+        if integrations["data"].as_array().is_some_and(|items| items.iter().any(|item| item["id"] == integration_id))
+            || !matches!(timeout_at(deadline, changed.changed()).await, Ok(Ok(())))
+        {
+            break;
+        }
+    }
     let path = format!("/api/integration/{integration_id}/connect/oauth");
     let response = lease.daemon.call(Method::POST, &path, &[], Some(json!({ "methodID": method_id }))).await?;
     Ok(response["data"].clone())

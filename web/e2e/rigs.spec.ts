@@ -435,13 +435,20 @@ test('Antigravity rigs use agy choices and hide unsupported actions', { tag: '@d
 
 test('OpenCode rigs use daemon models and open a chat', { tag: '@desktop' }, async ({ page, request }) => {
 	await openProject(page, 'alpha');
-	await openSettings(page, 'Rigs');
-	const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
+	const dialog = await openSettings(page, 'Agents');
+	const opencode = dialog.getByRole('group', { name: 'OpenCode', exact: true });
+	await expect(opencode.getByText('Ready')).toBeVisible();
+	await opencode.getByRole('button', { name: 'More actions for OpenCode' }).click();
+	await page.getByRole('menuitem', { name: 'Sign in for OpenCode Go' }).click();
+	await expect(opencode.getByText('ABCD-1234')).toBeVisible();
+	await opencode.getByRole('button', { name: 'Cancel' }).click();
+	await expect(opencode.getByText('Ready')).toBeVisible();
+	await dialog.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: /^Rigs/ }).click();
 	await dialog.getByRole('button', { name: 'New Rig', exact: true }).click();
 	await dialog.getByRole('combobox', { name: 'Provider', exact: true }).selectOption('opencode');
 	const model = dialog.getByRole('combobox', { name: 'Model', exact: true });
 	await expect(model).toBeEnabled();
-	await expect(model.getByRole('option')).toHaveText(['Provider default (Big Pickle)', 'Big Pickle (OpenCode)', 'Claude Sonnet (Anthropic)', 'Claude Sonnet (OpenRouter)']);
+	await expect(model.getByRole('option')).toHaveText(['Provider default (Big Pickle · Free)', 'Big Pickle · Free (OpenCode)', 'Claude Sonnet (Anthropic)', 'Claude Sonnet (OpenRouter)']);
 	await model.selectOption('anthropic/claude-sonnet');
 	const effort = dialog.getByRole('combobox', { name: 'Effort level', exact: true });
 	await expect(effort).toBeEnabled();

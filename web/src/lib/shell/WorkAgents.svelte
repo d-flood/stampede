@@ -122,10 +122,6 @@
 	}
 
 	function primarySignIn(entry: ToolkitAgent) {
-		if (entry.agent === 'opencode' && onterminal) {
-			onterminal(entry.agent, 'signin');
-			return;
-		}
 		if (work && (!entry.work?.configured || entry.work.required)) {
 			void setUp({ action: 'connect', agent: entry.agent });
 		} else {
@@ -137,7 +133,7 @@
 		const agent = entry.agent;
 		const account = entry.account;
 		const items = [];
-		if (entry.installed && entry.signedIn === true) {
+		if (entry.installed && (entry.signedIn === true || agent === 'opencode')) {
 			if (agent !== 'opencode') {
 				const blocked = account?.canSignOut === false;
 				items.push({
@@ -154,8 +150,14 @@
 					hint: blocked ? (account?.sourceHint ?? 'Managed externally') : undefined,
 					onselect: () => (confirmSignOut = { entry, switching: false })
 				});
-			} else if (onterminal) {
+			} else {
 				items.push({
+					label: 'Sign in for OpenCode Go',
+					icon: Key,
+					disabled: stampedeReplacing(),
+					onselect: () => void signIn(agent, { integrationId: 'opencode', methodId: 'device' })
+				});
+				if (onterminal) items.push({
 					label: 'Connect provider in Terminal',
 					icon: TerminalWindow,
 					onselect: () => onterminal(agent, 'signin')
@@ -169,14 +171,12 @@
 				});
 			}
 		} else if (entry.installed) {
-			if (agent !== 'opencode') {
-				items.push({
-					label: 'Sign in with a code',
-					icon: Key,
-					disabled: stampedeReplacing(),
-					onselect: () => void signIn(agent, { mode: 'code' })
-				});
-			}
+			items.push({
+				label: 'Sign in with a code',
+				icon: Key,
+				disabled: stampedeReplacing(),
+				onselect: () => void signIn(agent, { mode: 'code' })
+			});
 			if (onterminal) {
 				items.push({
 					label: 'Use Terminal to sign in',
@@ -236,6 +236,8 @@
 						</div>
 						{#if details.progress}<p class="output">{details.progress}</p>{/if}
 					{/if}
+				{:else if agent === 'opencode' && entry.signedIn !== true}
+					<p>Free models without sign-in{#if details?.update} · {details.update} available{/if}</p>
 				{:else if !entry.installed}
 					<p>{settings ? 'Not installed' : 'Install ' + entry.name}</p>
 				{:else if entry.signedIn !== true}
@@ -255,7 +257,7 @@
 					<Button disabled={stampedeReplacing()} onclick={() => void setUp({ action: 'connect', agent })}>
 						{details?.error ? 'Retry' : work && !settings ? 'Connect' : 'Install'}
 					</Button>
-				{:else if entry.signedIn !== true}
+				{:else if agent !== 'opencode' && entry.signedIn !== true}
 					<Button disabled={stampedeReplacing()} onclick={() => primarySignIn(entry)}>
 						{details?.error ? 'Retry' : work && details?.update && details.required ? 'Update & connect' : 'Sign in'}
 					</Button>

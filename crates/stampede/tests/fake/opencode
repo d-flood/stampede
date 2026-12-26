@@ -53,7 +53,7 @@ if (state / 'store.json').exists():
 direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 MODELS = [
-    {'id': 'big-pickle', 'providerID': 'opencode', 'name': 'Big Pickle', 'variants': [], 'limit': {'context': 200000, 'output': 32000}},
+    {'id': 'big-pickle', 'providerID': 'opencode', 'name': 'Big Pickle', 'cost': [{'input': 0, 'output': 0}], 'variants': [], 'limit': {'context': 200000, 'output': 32000}},
     {'id': 'claude-sonnet', 'providerID': 'anthropic', 'name': 'Claude Sonnet', 'variants': [{'id': 'low'}, {'id': 'high'}], 'limit': {'context': 1000000, 'output': 64000}},
     {'id': 'claude-sonnet-fast', 'providerID': 'anthropic', 'name': 'Claude Sonnet Fast', 'variants': [{'id': 'low'}, {'id': 'high'}],
      'experimental': {'speed': {'base': 'claude-sonnet', 'id': 'fast', 'faster': True}}, 'limit': {'context': 1000000, 'output': 64000}},
@@ -515,6 +515,12 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == '/api/event':
             return self.stream()
         location = {'directory': query.get('location[directory]', '')}
+        if url.path == '/api/integration':
+            return self.reply(200, {'location': location, 'data': [{'id': 'opencode', 'connections': []}] if ready() else []})
+        if url.path == '/api/integration/opencode/connect/oauth' and method == 'POST' and ready() and body['methodID'] == 'device':
+            return self.reply(200, {'data': {'attemptID': 'login', 'mode': 'auto', 'url': 'https://example.invalid/device', 'instructions': 'Enter code: ABCD-1234'}})
+        if url.path == '/api/integration/opencode/connect/oauth/login':
+            return self.reply(204) if method == 'DELETE' else self.reply(200, {'data': {'status': 'pending'}})
         if url.path == '/api/model':
             return self.reply(200, {'location': location, 'data': MODELS if ready() else []})
         if url.path == '/api/model/default':
