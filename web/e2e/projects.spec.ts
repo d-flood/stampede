@@ -1,3 +1,4 @@
+import { mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { openSettings } from './shell.ts';
 import { expect, test, windowsHost } from './fixtures.ts';
@@ -48,4 +49,32 @@ test('with no Project open, the inline picker lists Project locations chosen fro
 	await picker.click();
 	await expect(page.getByRole('region', { name: 'beta', exact: true })).toBeVisible();
 	await expect(page.getByRole('main').getByPlaceholder('Find a folder, or type a path')).toHaveCount(0);
+});
+
+test('create a Project in a chosen subfolder and browse back to open its sibling', { tag: '@desktop' }, async ({ page }) => {
+	const parent = join(process.env.STAMPEDE_E2E_ROOT!, 'projects', 'Writing');
+	mkdirSync(join(parent, 'Drafts'), { recursive: true });
+	await page.goto('/');
+	const button = (name: string) => page.getByRole('button', { name, exact: true });
+	await button('New folder').click();
+	await button('Writing').click();
+	const folder = page.getByRole('textbox', { name: 'Folder name' });
+	await folder.fill('../Outside');
+	await folder.press('Enter');
+	await expect(page.getByRole('alert')).toContainText('single folder name');
+	await folder.fill('Drafts');
+	await folder.press('Enter');
+	await expect(page.getByRole('alert')).toContainText('already exists');
+	await folder.fill('Final copy');
+	await button('Create and open').click();
+	await expect(page.getByRole('region', { name: 'Final copy', exact: true })).toBeVisible();
+	expect(statSync(join(parent, 'Final copy')).isDirectory()).toBe(true);
+
+	await button('Open Project').click();
+	await button('Browse Writing').click();
+	await button('Browse Final copy').click();
+	await button('Back').click();
+	await button('Browse Drafts').click();
+	await button('Open this folder').click();
+	await expect(page.getByRole('region', { name: 'Drafts', exact: true })).toBeVisible();
 });

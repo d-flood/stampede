@@ -168,10 +168,20 @@ pub fn documents() -> Option<PathBuf> {
 
 #[cfg(windows)]
 pub fn documents() -> Option<PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Documents)
+}
+
+#[cfg(windows)]
+pub fn desktop() -> Option<PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Desktop)
+}
+
+#[cfg(windows)]
+fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath}};
+    use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::SHGetKnownFolderPath};
     let mut path = std::ptr::null_mut();
-    let result = unsafe { SHGetKnownFolderPath(&FOLDERID_Documents, 0, std::ptr::null_mut(), &mut path) };
+    let result = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut path) };
     let found = (result == 0).then(|| unsafe {
         let length = (0..).take_while(|&index| *path.add(index) != 0).count();
         PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(path, length)))

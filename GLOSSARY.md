@@ -63,7 +63,7 @@ A directory on one Host, usually a git repository root, that owns its Terminals,
 _Avoid_: workspace, repo, folder
 
 **Project location**:
-A folder on a Host whose subfolders Open Project offers as Projects; the home folder unless set.
+A folder on a Host whose subfolders Open Project offers as Projects. The default is the home folder, except that Windows and Stampede Work prefer Documents when available locally.
 _Avoid_: root, projects folder, search path
 
 **Focused Project**:

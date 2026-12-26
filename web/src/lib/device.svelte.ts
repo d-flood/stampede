@@ -350,7 +350,7 @@ export type ServerMessage =
 	| { type: 'terminal.notice'; due: boolean }
 	| { type: 'project.opened'; projectId: string; generateIcon?: boolean }
 	| { type: 'project.error'; path: string; error: string }
-	| { type: 'picker.listed'; directories: string[] }
+	| { type: 'picker.listed'; requestId: string; directories: string[]; locations: string[]; documents: string | null; desktop: string | null; error: string | null }
 	| { type: 'fs.changed'; projectId: string; paths: string[]; git?: true; overflow?: true }
 	| { type: 'snapshots.changed'; projectId: string }
 	| { type: 'attention.changed'; items: Attention[] }
@@ -423,10 +423,10 @@ export type ClientMessage =
 	| { type: 'chat.answer'; chatId: string; requestId: string; answer: Answer }
 	| { type: 'chat.run'; chatId: string; command: Builtin; value?: string | number }
 	| { type: 'projects.list' }
-	| { type: 'project.open'; path: string }
+	| { type: 'project.open'; path: string; create?: string }
 	| { type: 'project.close'; projectId: string }
 	| { type: 'project.reorder'; order: string[] }
-	| { type: 'picker.list' }
+	| { type: 'picker.list'; requestId: string; path?: string }
 	| { type: 'device.view'; chatIds: string[]; epics: string[] }
 	| ({ type: 'search.start' } & Search)
 	| { type: 'epics.subscribe'; projectId: string }

@@ -177,13 +177,13 @@ enum Control {
     #[serde(rename = "projects.list")]
     ListProjects {},
     #[serde(rename = "project.open")]
-    OpenProject { path: String },
+    OpenProject { path: String, create: Option<String> },
     #[serde(rename = "project.close")]
     CloseProject { project_id: String },
     #[serde(rename = "project.reorder")]
     ReorderProjects { order: Vec<String> },
     #[serde(rename = "picker.list")]
-    ListPicker {},
+    ListPicker { request_id: Option<String>, path: Option<String> },
     #[serde(rename = "device.view")]
     View {
         #[serde(default)]
@@ -995,23 +995,32 @@ impl Device {
             Control::ListProjects {} => {
                 self.projects_changed();
             }
-            Control::OpenProject { path } => match self.projects.open(&path) {
-                Ok((project_id, added)) => {
-                    let generate = added && self.config.borrow().auto_icons && !self.projects.has_icon_choice(&project_id);
-                    send(&self.outgoing, json!({ "type": "project.opened", "projectId": project_id, "generateIcon": generate }))
-                }
-                Err(error) => {
-                    send(&self.outgoing, json!({ "type": "project.error", "path": path, "error": error }))
+            Control::OpenProject { path, create } => {
+                let result = match create {
+                    Some(name) => projects::create(&path, &name).and_then(|folder| self.projects.open(&folder)),
+                    None => self.projects.open(&path),
+                };
+                match result {
+                    Ok((project_id, added)) => {
+                        let generate = added && self.config.borrow().auto_icons && !self.projects.has_icon_choice(&project_id);
+                        send(&self.outgoing, json!({ "type": "project.opened", "projectId": project_id, "generateIcon": generate }))
+                    }
+                    Err(error) => {
+                        send(&self.outgoing, json!({ "type": "project.error", "path": path, "error": error }))
+                    }
                 }
             },
             Control::CloseProject { project_id } => self.runs.close_project(&project_id),
             Control::ReorderProjects { order } => self.projects.reorder(&order),
-            Control::ListPicker {} => {
+            Control::ListPicker { request_id, path } => {
                 let roots = self.config.borrow().roots.clone();
                 let outgoing = self.outgoing.clone();
                 tokio::task::spawn_blocking(move || {
-                    let directories = projects::directories(&roots);
-                    send(&outgoing, json!({ "type": "picker.listed", "directories": directories }));
+                    let picker = projects::picker(&roots, path.as_deref());
+                    send(&outgoing, json!({
+                        "type": "picker.listed", "requestId": request_id, "directories": picker.directories,
+                        "locations": picker.locations, "documents": picker.documents, "desktop": picker.desktop, "error": picker.error,
+                    }));
                 });
             }
             Control::View { chat_ids, epics } => {

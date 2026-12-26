@@ -684,12 +684,17 @@ pub struct ProjectLocation {
 }
 
 fn default_roots(edition: Edition) -> Vec<PathBuf> {
-    let documents = (edition == Edition::Work).then(crate::dirs::documents).flatten().filter(|path| path.is_dir());
+    let documents = (cfg!(windows) || edition == Edition::Work).then(crate::dirs::documents).flatten()
+        .filter(|path| crate::paths::local(path) && path.is_dir());
     vec![expand(documents.unwrap_or_else(|| "~".into()))]
 }
 
+pub(crate) fn project_path(path: &Path) -> PathBuf {
+    if cfg!(windows) { path.to_owned() } else { abbreviate(path) }
+}
+
 pub fn project_locations(roots: &[PathBuf]) -> Vec<ProjectLocation> {
-    roots.iter().map(|root| ProjectLocation { path: abbreviate(root).display().to_string(), found: root.is_dir() }).collect()
+    roots.iter().map(|root| ProjectLocation { path: project_path(root).display().to_string(), found: crate::paths::local(root) && root.is_dir() }).collect()
 }
 
 /// Checks only added locations, so a saved one that has since vanished never blocks other changes.
@@ -704,6 +709,9 @@ pub fn write_project_locations(path: &Path, locations: &[String]) -> Result<Vec<
         let root = expand(Path::new(location).components().collect());
         if !saved.contains(&root) && !root.is_absolute() {
             return Err(format!("{location} is not a full path. Use an absolute path or ~.").into());
+        }
+        if !saved.contains(&root) && !crate::paths::local(&root) {
+            return Err("Choose a Project location on a local drive.".into());
         }
         if !saved.contains(&root) && !root.is_dir() {
             return Err(format!("{location} is not a folder on this Host.").into());
@@ -1252,6 +1260,7 @@ mod tests {
         let refusal = write_project_locations(&path, &[gone.clone(), absent.clone()]).unwrap_err();
         assert_eq!(refusal.to_string(), format!("{absent} is not a folder on this Host."));
         let saved = write_project_locations(&path, &[gone.clone(), format!("{code}/"), code.clone()]).unwrap();
+        #[cfg(not(windows))]
         let [gone, code] = [gone, code].map(|path| abbreviate(Path::new(&path)).display().to_string());
         assert_eq!(saved, [ProjectLocation { path: gone.clone(), found: false }, ProjectLocation { path: code.clone(), found: true }]);
         let text = fs::read_to_string(&path).unwrap();

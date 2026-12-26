@@ -294,7 +294,6 @@
 	let tabTarget = $state<string>();
 	let afterPalette: (() => void) | undefined;
 	let unfocused = $state(false);
-	let directories = $state<string[]>();
 	let listed = $state(false);
 	let skippedSetup = $state(false);
 	const work = $derived(hostInfo().edition === 'work');
@@ -842,12 +841,6 @@
 			case 'fs.changed':
 				invalidate(message.projectId);
 				break;
-			case 'picker.listed':
-				directories = message.directories;
-				break;
-			case 'config.changed':
-				if (picking || !projects.length) device.send({ type: 'picker.list' });
-				break;
 			case 'project.opened':
 				if (message.generateIcon) {
 					const id = message.projectId;
@@ -875,7 +868,6 @@
 			void initializePhone(!listed && launching && !querySource && !(queryProject && queryTab)).finally(() => (preparingHome = false));
 		}
 		listed = true;
-		if (!projects.length) device.send({ type: 'picker.list' });
 		for (const project of opened) staleGit.add(project.id);
 		if (pendingThread) {
 			const tab = pendingThread;
@@ -1079,14 +1071,12 @@
 	}
 
 	function pick() {
-		directories = undefined;
 		picking = true;
-		device.send({ type: 'picker.list' });
 	}
 
-	function open(path: string): Promise<{ projectId?: string; error?: string }> {
+	function open(path: string, create?: string): Promise<{ projectId?: string; error?: string }> {
 		settle?.({});
-		device.send({ type: 'project.open', path });
+		device.send({ type: 'project.open', path, create });
 		return new Promise((resolve) => (settle = resolve));
 	}
 
@@ -2109,13 +2099,13 @@
 					{:else}
 						{#if work}
 							<h2>Open a folder to start</h2>
-							<p class="lede">Choose a folder to work in. Its Chats and files stay together as a Project.</p>
+							<p class="lede">Choose or create a folder. Its Chats and files stay together as a Project.</p>
 						{:else}
 							<h2>Open a Project</h2>
-							<p class="lede">Choose a folder to work in. Its Chats, Terminals and Git stay together as a Project.</p>
+							<p class="lede">Choose or create a folder. Its Chats, Terminals and Git stay together as a Project.</p>
 						{/if}
 						{#await loadPicker() then { default: Picker }}
-							<Picker {directories} onopen={(path) => open(path).then(({ error }) => error)} onlocate={() => openSettings('projects')} autofocus={!phone} />
+							<Picker {device} onopen={open} onlocate={() => openSettings('projects')} autofocus={!phone} />
 						{/await}
 						{#if work && connected}<Button variant="link" onclick={() => drawer?.toggle()}>Start a quick Chat</Button>{/if}
 					{/if}
@@ -2425,7 +2415,7 @@
 
 <Dialog bind:open={picking} full={phone} title="Open Project">
 	{#await loadPicker() then { default: Picker }}
-		<Picker {directories} onopen={(path) => open(path).then(({ error }) => error)} onlocate={() => ((picking = false), openSettings('projects'))} autofocus={false} />
+		<Picker {device} onopen={open} onlocate={() => ((picking = false), openSettings('projects'))} autofocus={false} />
 	{/await}
 </Dialog>
 

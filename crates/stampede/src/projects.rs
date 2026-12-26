@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use crate::{config::{abbreviate, expand}, git, paths};
+use crate::{config::{expand, project_path}, git, paths};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -98,21 +98,7 @@ impl Projects {
     }
 
     pub fn open(&self, path: &str) -> Result<(String, bool), String> {
-        let path = expand(PathBuf::from(path));
-        if !path.is_absolute() {
-            return Err("Not an absolute path".to_owned());
-        }
-        let local_only = || "Projects must be on a local drive. Open Linux Projects in a WSL2 Host.".to_owned();
-        if !paths::local(&path) { return Err(local_only()); }
-        let path = match paths::canonicalize(&path) {
-            Ok(path) if !paths::local(&path) => return Err(local_only()),
-            Ok(path) if path.is_dir() => path,
-            Ok(_) => return Err("Not a directory".to_owned()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err("No such directory".to_owned());
-            }
-            Err(error) => return Err(error.to_string()),
-        };
+        let path = directory(&expand(path.into()))?;
         let path = path.into_os_string().into_string().map_err(|_| "Path is not UTF-8")?;
         let id = id(&path);
         let mut added = false;
@@ -352,19 +338,91 @@ pub(crate) fn id(path: &str) -> String {
     Sha256::digest(path)[..6].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-pub fn directories(roots: &[PathBuf]) -> Vec<String> {
-    let mut directories = Vec::new();
-    for root in roots {
-        if !paths::local(root) { continue; }
-        let Ok(entries) = fs::read_dir(root) else { continue };
-        let mut children: Vec<_> = entries
-            .filter_map(|entry| Some(entry.ok()?.path()))
-            .filter(|path| path.is_dir() && !path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b".")))
-            .filter_map(|path| abbreviate(&path).into_os_string().into_string().ok())
-            .collect();
-        children.sort();
-        directories.extend(children);
+fn directory(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err("Not an absolute path".to_owned());
     }
-    directories.extend(paths::drives().into_iter().filter_map(|path| path.into_os_string().into_string().ok()));
-    directories
+    let local_only = || "Projects must be on a local drive. Open Linux Projects in a WSL2 Host.".to_owned();
+    if !paths::local(path) { return Err(local_only()); }
+    match paths::canonicalize(path) {
+        Ok(path) if !paths::local(&path) => Err(local_only()),
+        Ok(path) if path.is_dir() => Ok(path),
+        Ok(_) => Err("Not a directory".to_owned()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err("No such directory".to_owned())
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub fn create(parent: &str, name: &str) -> Result<String, String> {
+    if name.trim().is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
+        return Err("Enter a single folder name without slashes.".into());
+    }
+    #[cfg(windows)]
+    {
+        if name.ends_with([' ', '.']) || name.contains(['<', '>', ':', '"', '|', '?', '*']) {
+            return Err("Windows folder names can't end in a space or period or contain < > : \" | ? *.".into());
+        }
+        let stem = name.split('.').next().unwrap().trim_end().to_ascii_uppercase();
+        if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
+                .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+        {
+            return Err("Windows reserves this name. Choose another folder name.".into());
+        }
+    }
+    let path = directory(&expand(parent.into()))?.join(name);
+    let path = path.into_os_string().into_string().map_err(|_| "Path is not UTF-8")?;
+    fs::create_dir(&path).map_err(|error| match error.kind() {
+        io::ErrorKind::AlreadyExists => format!("“{name}” already exists here. Choose another name."),
+        io::ErrorKind::PermissionDenied => "You don’t have permission to create a folder here. Choose another location.".into(),
+        _ => format!("Couldn’t create “{name}” in {parent}. {error}"),
+    })?;
+    Ok(path)
+}
+
+fn children(root: &Path) -> Result<Vec<String>, String> {
+    directory(root)?;
+    let entries = fs::read_dir(root).map_err(|error| error.to_string())?;
+    let mut children: Vec<_> = entries
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.is_dir() && !path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b".")))
+        .filter_map(|path| project_path(&path).into_os_string().into_string().ok())
+        .collect();
+    children.sort();
+    Ok(children)
+}
+
+#[derive(Default)]
+pub struct Picker {
+    pub directories: Vec<String>,
+    pub locations: Vec<String>,
+    pub documents: Option<PathBuf>,
+    pub desktop: Option<PathBuf>,
+    pub error: Option<String>,
+}
+
+pub fn picker(roots: &[PathBuf], path: Option<&str>) -> Picker {
+    let mut picker = Picker::default();
+    if let Some(path) = path {
+        match children(&expand(path.into())) {
+            Ok(children) => picker.directories = children,
+            Err(error) => picker.error = Some(format!("Couldn’t list {path}. {error}")),
+        }
+        return picker;
+    }
+    for root in roots {
+        if let Ok(children) = children(root) {
+            picker.locations.push(project_path(root).display().to_string());
+            picker.directories.extend(children);
+        }
+    }
+    #[cfg(windows)]
+    {
+        picker.documents = crate::dirs::documents().filter(|path| directory(path).is_ok());
+        picker.desktop = crate::dirs::desktop().filter(|path| directory(path).is_ok());
+    }
+    picker.directories.extend(paths::drives().into_iter().filter_map(|path| path.into_os_string().into_string().ok()));
+    picker
 }
