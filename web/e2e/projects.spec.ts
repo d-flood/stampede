@@ -51,12 +51,13 @@ test('with no Project open, the inline picker lists Project locations chosen fro
 	await expect(page.getByRole('main').getByPlaceholder('Find a folder, or type a path')).toHaveCount(0);
 });
 
-test('create a Project in a chosen subfolder and browse back to open its sibling', { tag: '@desktop' }, async ({ page }) => {
-	const parent = join(process.env.STAMPEDE_E2E_ROOT!, 'projects', 'Writing');
+test('go up from a Project location to create and open Projects in a sibling folder', { tag: '@desktop' }, async ({ page }) => {
+	const parent = join(process.env.STAMPEDE_E2E_ROOT!, 'Writing');
 	mkdirSync(join(parent, 'Drafts'), { recursive: true });
 	await page.goto('/');
 	const button = (name: string) => page.getByRole('button', { name, exact: true });
 	await button('New folder').click();
+	await button('Up one level').click();
 	await button('Writing').click();
 	const folder = page.getByRole('textbox', { name: 'Folder name' });
 	await folder.fill('../Outside');
@@ -71,6 +72,7 @@ test('create a Project in a chosen subfolder and browse back to open its sibling
 	expect(statSync(join(parent, 'Final copy')).isDirectory()).toBe(true);
 
 	await button('Open Project').click();
+	await button('Up one level').click();
 	await button('Browse Writing').click();
 	await button('Browse Final copy').click();
 	await button('Back').click();

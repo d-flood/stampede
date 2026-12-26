@@ -11,6 +11,7 @@
 	import TextField from '#lib/ui/TextField.svelte';
 	import { Command, computeCommandScore } from 'bits-ui';
 	import ArrowLeft from '~icons/ph/arrow-left';
+	import ArrowUp from '~icons/ph/arrow-up';
 	import CaretDown from '~icons/ph/caret-down';
 	import CaretRight from '~icons/ph/caret-right';
 	import FolderPlus from '~icons/ph/folder-plus';
@@ -80,6 +81,9 @@
 			: directories
 	);
 	const shared = $derived(roots?.locations.length === 1 ? roots.locations[0] : undefined);
+	const location = $derived(current ?? shared);
+	const folderPath = $derived(location === '~' ? host.home : location);
+	const parentPath = $derived(folderPath && dirname(folderPath, host));
 
 	function name(path: string) {
 		return basename(path, host);
@@ -115,13 +119,18 @@
 	{#if current && (!creating || trail.length > 1)}
 		<IconButton label="Back" onclick={() => browse(trail.slice(0, -1))}><ArrowLeft /></IconButton>
 	{/if}
+	{#if parentPath}
+		<IconButton label="Up one level" title="Up one level" disabled={parentPath === folderPath} onclick={() => parentPath && browse([...trail, parentPath])}>
+			<ArrowUp />
+		</IconButton>
+	{/if}
 	<Menu items={shortcuts}>
 		{#snippet trigger(props)}
-			<Button {...props} variant="ghost" disabled={!roots}>{creating ? 'Change location' : current ? 'Locations' : 'Project locations'}<CaretDown /></Button>
+			<Button {...props} variant="ghost" size="sm" disabled={!roots}>{creating ? 'Change location' : current ? 'Locations' : 'Project locations'}<CaretDown /></Button>
 		{/snippet}
 	</Menu>
 	{#if !creating}
-		<Button variant="primary" disabled={!roots} onclick={start}><FolderPlus />New folder</Button>
+		<Button variant="primary" size="sm" disabled={!roots} onclick={start}><FolderPlus />New folder</Button>
 	{/if}
 </div>
 {#if creating && current}
@@ -241,6 +250,10 @@
 
 	.toolbar, .location {
 		margin-bottom: var(--space-3);
+	}
+
+	.toolbar {
+		gap: var(--space-1);
 	}
 
 	.toolbar > :global(.primary) {
