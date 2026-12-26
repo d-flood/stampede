@@ -822,7 +822,7 @@
 										{#if replacing}<p>Stampede is updating. Agents can update once it restarts.</p>
 										{:else if includeHost && startable.length}<p>Includes Stampede {includeHost}. Stampede restarts last.</p>
 										{:else if warned && applicable}<p>Update Stampede separately to review affected Chats and Terminals.</p>
-										{:else}<p>Open Chats keep the version they started with.</p>{/if}
+										{:else}<p>Agents update without waiting for Chats to finish.</p>{/if}
 									</div>
 									<Button variant="primary" busy={!startable.length && installed.some((entry) => underway(entry.work?.phase))} disabled={!startable.length || replacing} onclick={updateEverything}>
 										{startable.length ? `Update everything (${startable.length + Number(!!includeHost)})` : 'Updating…'}
