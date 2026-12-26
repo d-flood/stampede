@@ -725,6 +725,9 @@ async fn home_carries_only_what_the_user_approved_and_kept() {
     assert_eq!(forgotten, json!({ "assistant": forgotten["assistant"], "status": "forgotten" }));
     let exported = export(&server).await;
     assert!(!exported.contains("heirloom") && exported.contains("Owns a kayak."), "{exported}");
+    timeout(Duration::from_secs(10), async {
+        while ask(&server, "GET", &source, Value::Null).await["chatId"] == chat { sleep(Duration::from_millis(20)).await; }
+    }).await.expect("the renewed Thread's Chat never closed");
     assert_eq!(ask(&server, "GET", &source, Value::Null).await["session"]["title"], ASKED, "forgetting changed History");
     let db = rusqlite::Connection::open(server.root.path().join("data/assistants/assistants.sqlite")).unwrap();
     assert_eq!(db.query_row("SELECT COUNT(*) FROM forgotten_evidence WHERE NOT automatic_only", [], |row| row.get::<_, i64>(0)).unwrap(), 1);

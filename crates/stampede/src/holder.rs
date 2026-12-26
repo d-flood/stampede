@@ -495,7 +495,7 @@ fn run(
             processes::reap(pid);
             #[cfg(windows)]
             if !test_owner_alive() { break; }
-            if !closing.closing() && (!files.record.exists() || !test_owner_alive()) {
+            if !closing.closing() && (matches!(files.record.try_exists(), Ok(false)) || !test_owner_alive()) {
                 closing.begin(DescendantKind::Terminal, CLOSING);
                 #[cfg(windows)]
                 let _ = resizes.send(None);

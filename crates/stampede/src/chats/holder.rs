@@ -180,7 +180,7 @@ fn run(listener: BlockingListener, cwd: &Path, command: &[String], record: &Path
         if Instant::now() >= next_tick {
             next_tick = Instant::now() + TICK;
             processes::reap(Some(agent));
-            if !closing.closing() && (!record.exists() || !crate::holder::test_owner_alive()) {
+            if !closing.closing() && (matches!(record.try_exists(), Ok(false)) || !crate::holder::test_owner_alive()) {
                 close(&mut closing, &mut input);
             }
             if closing.closing() && !closing.remaining() && exited {
