@@ -4,7 +4,6 @@
 	import { ready, settingUp, type SetupStep, type ToolkitAgent } from '#lib/toolkit.svelte.ts';
 	import WorkAgents from '#lib/shell/WorkAgents.svelte';
 	import { hostInfo } from '#lib/host-info.svelte.ts';
-	import AgentSetup from '#lib/shell/AgentSetup.svelte';
 	import { openSettings } from '#lib/shell/Settings.svelte';
 	import type { DrawerItems } from '#lib/shell/new-tab.ts';
 	import Button from '#lib/ui/Button.svelte';
@@ -39,11 +38,11 @@
 </script>
 
 {#if work && !agents}
-	<WorkAgents />
+	<WorkAgents onterminal={onsetup} />
 {:else if unready && agents}
 	<section aria-labelledby="{id}-setup">
 		<h3 id="{id}-setup">Set up an Agent to start a Chat</h3>
-		{#if work}<WorkAgents />{:else}<AgentSetup {agents} {onsetup} />{/if}
+		<WorkAgents {agents} onterminal={onsetup} />
 	</section>
 {:else if quickStart}
 	<div class="actions" class:phone>
@@ -102,7 +101,7 @@
 {#if finishing}
 	<section class="finishing" aria-labelledby="{id}-finishing">
 		<h3 id="{id}-finishing">Finish setting up your Agents</h3>
-		<WorkAgents />
+		<WorkAgents onterminal={onsetup} />
 	</section>
 {/if}
 {#if items.tools.length && !quickStart}

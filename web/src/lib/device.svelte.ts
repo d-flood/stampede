@@ -376,7 +376,7 @@ export type ClientMessage =
 	| { type: 'terminal.notice.acknowledge' }
 	| { type: 'terminal.create'; projectId: string }
 	| { type: 'terminal.create'; owner: 'drawer' }
-	| { type: 'setup.install' | 'setup.signin'; agent: Agent; projectId: string }
+	| { type: 'setup.install' | 'setup.signin' | 'setup.terminal'; agent: Agent; projectId?: string }
 	| { type: 'terminal.submit'; terminalId: string; text: string }
 	| { type: 'terminal.close'; terminalId: string }
 	| { type: 'terminal.attach'; terminalId: string }

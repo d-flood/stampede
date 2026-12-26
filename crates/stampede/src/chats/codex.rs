@@ -488,20 +488,71 @@ pub async fn options(cwd: &Path, env: &BTreeMap<String, String>, settings: &Agen
     result
 }
 
-pub(crate) async fn login(env: &BTreeMap<String, String>) -> io::Result<()> {
-    let (mut connection, _proxy) = connect(&crate::home(), env).await?;
-    let login = connection.call("account/login/start", json!({ "type": "chatgpt" })).await?;
-    let url = login["authUrl"].as_str().filter(|url| url.starts_with("https://"))
-        .ok_or_else(|| io::Error::other("Codex did not return a sign-in link"))?;
-    let url = url.to_owned();
-    tokio::task::spawn_blocking(move || crate::install::open_url(&url)).await??;
-    while let Some(message) = connection.next().await {
-        if message["method"] == "account/login/completed" && message["params"]["loginId"] == login["loginId"] {
-            if message["params"]["success"] == true { return Ok(()); }
-            break;
+pub(crate) async fn account(env: &BTreeMap<String, String>) -> io::Result<Value> {
+    let (mut connection, mut proxy) = connect(&crate::home(), env).await?;
+    let result = connection.call("account/read", json!({})).await;
+    let _ = proxy.kill().await;
+    result
+}
+
+pub(crate) async fn logout(env: &BTreeMap<String, String>) -> io::Result<()> {
+    let (mut connection, mut proxy) = connect(&crate::home(), env).await?;
+    let result = connection.call("account/logout", json!({})).await.map(|_| ());
+    let _ = proxy.kill().await;
+    result
+}
+
+pub(crate) async fn login_session(
+    env: &BTreeMap<String, String>,
+    device_code: bool,
+    mut cancel: tokio::sync::watch::Receiver<bool>,
+    mut on_prompt: impl FnMut(crate::toolkit::AuthPrompt),
+) -> io::Result<()> {
+    let (mut connection, mut proxy) = connect(&crate::home(), env).await?;
+    let outcome = async {
+        let params = if device_code { json!({ "type": "chatgptDeviceCode" }) } else { json!({ "type": "chatgpt" }) };
+        let login = connection.call("account/login/start", params).await?;
+        let login_id = login["loginId"].clone();
+        if device_code {
+            let url = login["verificationUrl"].as_str().filter(|url| url.starts_with("https://"))
+                .ok_or_else(|| io::Error::other("Codex did not return a verification link"))?.to_owned();
+            let code = login["userCode"].as_str().filter(|code| !code.is_empty())
+                .ok_or_else(|| io::Error::other("Codex did not return a verification code"))?.to_owned();
+            on_prompt(crate::toolkit::AuthPrompt::DeviceCode { url, code });
+        } else {
+            let url = login["authUrl"].as_str().filter(|url| url.starts_with("https://"))
+                .ok_or_else(|| io::Error::other("Codex did not return a sign-in link"))?.to_owned();
+            let open = url.clone();
+            let opened = tokio::task::spawn_blocking(move || crate::install::open_url(&open)).await
+                .ok().and_then(Result::ok).is_some();
+            on_prompt(crate::toolkit::AuthPrompt::Browser { url: Some(url), opened_on_host: opened, can_use_code: true });
         }
-    }
-    Err(io::Error::other("Codex sign-in did not finish"))
+        loop {
+            tokio::select! {
+                _ = cancel.changed(), if !*cancel.borrow() => {
+                    if *cancel.borrow() {
+                        if let Some(id) = login_id.as_str() {
+                            let _ = timeout(Duration::from_secs(3), connection.call("account/login/cancel", json!({ "loginId": id }))).await;
+                        }
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "Sign-in was cancelled."));
+                    }
+                }
+                message = connection.next() => {
+                    let Some(message) = message else {
+                        return Err(io::Error::other("Codex closed before sign-in finished."));
+                    };
+                    if message["method"] == "account/login/completed" && message["params"]["loginId"] == login_id {
+                        if message["params"]["success"] == true { return Ok(()); }
+                        let reason = message["params"]["error"].as_str().filter(|text| !text.trim().is_empty())
+                            .unwrap_or("Codex sign-in did not finish.");
+                        return Err(io::Error::other(reason.to_owned()));
+                    }
+                }
+            }
+        }
+    }.await;
+    let _ = proxy.kill().await;
+    outcome
 }
 
 async fn connect(cwd: &Path, env: &BTreeMap<String, String>) -> io::Result<(Connection, Child)> {

@@ -136,6 +136,15 @@ impl Usage {
             current.record(snapshot.readings);
         });
     }
+
+    pub fn clear(&self, agent: Agent) {
+        self.readings.send_modify(|current| {
+            current.readings.retain(|reading| reading.agent != agent);
+            if agent == Agent::Codex {
+                current.codex_resets = None;
+            }
+        });
+    }
 }
 
 impl Snapshot {
@@ -207,6 +216,18 @@ pub fn spawn(usage: Arc<Usage>, config: watch::Receiver<Arc<Config>>, mut device
                 Ok(()) = devices.changed() => {}
                 changed = changes.recv() => if let Err(RecvError::Closed) = changed { break },
             }
+        }
+    });
+}
+
+pub fn refresh_agent(usage: &Arc<Usage>, config: &watch::Receiver<Arc<Config>>, agent: Agent) {
+    let Some(rig) = config.borrow().rigs.iter().find(|rig| rig.agent == agent).cloned() else { return };
+    let usage = Arc::clone(usage);
+    tokio::spawn(async move {
+        match timeout(READING, chats::usage(&rig)).await.unwrap_or_else(|elapsed| Err(elapsed.into())) {
+            Ok(Some(snapshot)) => usage.record_snapshot(agent, snapshot),
+            Ok(None) => {}
+            Err(error) => eprintln!("cannot read {} usage: {error}", agent.name()),
         }
     });
 }

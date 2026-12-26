@@ -4,10 +4,14 @@ use std::{os::unix::fs::PermissionsExt, path::Path};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::time::{sleep, timeout};
+#[cfg(unix)]
+use tokio::time::sleep;
+use tokio::time::timeout;
 use tokio_tungstenite::connect_async;
 
-use crate::common::{Server, chat_turn, control, next, next_control};
+#[cfg(unix)]
+use crate::common::chat_turn;
+use crate::common::{Server, control, next, next_control};
 
 async fn toolkit(server: &Server) -> Vec<Value> {
     let response = reqwest::get(format!("http://127.0.0.1:{}/api/toolkit", server.port)).await.unwrap();
@@ -176,7 +180,6 @@ esac
     assert_eq!(find(&agents, "antigravity")["required"], false);
     let url = format!("http://127.0.0.1:{}/api/toolkit", server.port);
     let request = |body: Value| reqwest::Client::new().post(&url).header("Content-Type", "application/json").body(body.to_string()).send();
-    assert_eq!(request(json!({"action": "connect", "agent": "antigravity"})).await.unwrap().status(), 403);
 
     let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
     control(&mut socket, json!({ "type": "hello", "deviceId": "test" })).await;
@@ -199,6 +202,120 @@ esac
     let google = find(&entries, "antigravity");
     assert_eq!(google["version"], "1.5.30", "{google}");
     assert!(google["update"].is_null() && google["error"].is_null(), "{google}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn agy_code_sign_in_diagnostics_account_switch_and_drawer_escape_hatch() {
+    let bin = TempDir::new().unwrap();
+    let agy = bin.path().join("agy");
+    fs::write(&agy, r#"#!/bin/sh
+case "$*" in
+    --version) echo 1.6.4 ;;
+    "login --status")
+        if test -f "$HOME/account"; then
+            IFS= read -r who < "$HOME/account"
+            printf 'Signed in as %s (Google OAuth).\n' "$who"
+            exit 0
+        fi
+        echo "Error: not signed in; run 'agy login' to sign in" >&2
+        exit 1
+        ;;
+    "login --no-browser")
+        echo "Open this URL in a browser to sign in with Google:"
+        echo "  https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=test"
+        echo "Paste the authorization code (or full callback URL) and press Enter:"
+        IFS= read -r code || { echo "Error: login cancelled: no authorization code was entered" >&2; exit 1; }
+        case "$code" in
+            alice-code) echo "alice@example.com" > "$HOME/account"; exit 0 ;;
+            bob-code) echo "bob@example.com" > "$HOME/account"; exit 0 ;;
+            *) echo "Error: token exchange failed: invalid_grant" >&2; exit 1 ;;
+        esac
+        ;;
+    logout)
+        echo logout >> "$HOME/ops"
+        /bin/rm -f "$HOME/account"
+        exit 0
+        ;;
+    "")
+        /bin/sleep 0.5
+        exit 0
+        ;;
+    *) exit 1 ;;
+esac
+"#).unwrap();
+    fs::set_permissions(&agy, fs::Permissions::from_mode(0o755)).unwrap();
+    let server = Server::with_env("agy-auth-", "edition = \"work\"\nupdate_check = false\n", vec![
+        ("PATH", bin.path().into()), ("AGY_CLI_PATH", "agy".into())
+    ]).await;
+    let url = format!("http://127.0.0.1:{}/api/toolkit", server.port);
+    let post = |body: Value| reqwest::Client::new().post(&url).header("Content-Type", "application/json").body(body.to_string()).send();
+
+    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}/ws", server.port)).await.unwrap();
+    control(&mut socket, json!({ "type": "hello", "deviceId": "test" })).await;
+    next_control(&mut socket, "hello").await;
+
+    // 1. Failing code surfaces real stderr summary and errorDetail instead of a generic string.
+    post(json!({"action": "signIn", "agent": "antigravity", "remote": true, "mode": "code"})).await.unwrap().error_for_status().unwrap();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let msg = next_control(&mut socket, "toolkit.changed").await;
+            let google = msg["agents"].as_array().unwrap().iter().find(|a| a["agent"] == "antigravity").unwrap();
+            if google["work"]["auth"]["kind"] == "pasteCode" {
+                assert!(google["work"]["auth"]["url"].as_str().unwrap().contains("accounts.google.com"));
+                break;
+            }
+        }
+    }).await.expect("expected pasteCode auth prompt");
+    post(json!({"action": "submitCode", "agent": "antigravity", "code": "bad-code"})).await.unwrap().error_for_status().unwrap();
+    let entries = settled(&server).await;
+    let google = entries.iter().find(|a| a["agent"] == "antigravity").unwrap();
+    assert_eq!(google["signedIn"], false, "{google}");
+    assert!(google["work"]["error"].as_str().unwrap().contains("invalid_grant"), "{google}");
+    assert!(google["work"]["errorDetail"].as_str().unwrap().contains("token exchange failed"), "{google}");
+
+    // 2. Valid code completes terminal-free sign-in and surfaces parsed account identity.
+    post(json!({"action": "signIn", "agent": "antigravity", "remote": true, "mode": "code"})).await.unwrap().error_for_status().unwrap();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let agents = toolkit(&server).await;
+            if agents.iter().find(|a| a["agent"] == "antigravity").unwrap()["work"]["auth"]["kind"] == "pasteCode" { break; }
+            sleep(Duration::from_millis(30)).await;
+        }
+    }).await.expect("expected pasteCode prompt for alice");
+    post(json!({"action": "submitCode", "agent": "antigravity", "code": "alice-code"})).await.unwrap().error_for_status().unwrap();
+    let entries = settled(&server).await;
+    let google = entries.iter().find(|a| a["agent"] == "antigravity").unwrap();
+    assert_eq!(google["signedIn"], true, "{google}");
+    assert_eq!(google["account"]["identity"], "alice@example.com", "{google}");
+    assert_eq!(google["account"]["detail"], "Google", "{google}");
+
+    // 3. Switch account logs out and signs into the second account without a Terminal.
+    post(json!({"action": "switchAccount", "agent": "antigravity", "remote": true, "mode": "code"})).await.unwrap().error_for_status().unwrap();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let agents = toolkit(&server).await;
+            if agents.iter().find(|a| a["agent"] == "antigravity").unwrap()["work"]["auth"]["kind"] == "pasteCode" { break; }
+            sleep(Duration::from_millis(30)).await;
+        }
+    }).await.expect("expected pasteCode prompt for bob");
+    post(json!({"action": "submitCode", "agent": "antigravity", "code": "bob-code"})).await.unwrap().error_for_status().unwrap();
+    let entries = settled(&server).await;
+    let google = entries.iter().find(|a| a["agent"] == "antigravity").unwrap();
+    assert_eq!(google["account"]["identity"], "bob@example.com", "{google}");
+
+    // 4. Sign out clears the account cleanly.
+    post(json!({"action": "signOut", "agent": "antigravity"})).await.unwrap().error_for_status().unwrap();
+    let entries = settled(&server).await;
+    let google = entries.iter().find(|a| a["agent"] == "antigravity").unwrap();
+    assert_eq!(google["signedIn"], false, "{google}");
+    assert!(google["account"].is_null(), "{google}");
+
+    // 5. Escape hatch to Terminal works on Stampede Work even with no open Project (opens in Drawer).
+    control(&mut socket, json!({ "type": "setup.terminal", "agent": "antigravity" })).await;
+    let terminal = timeout(Duration::from_secs(10), next_control(&mut socket, "terminal.created")).await.expect("expected Drawer terminal")["terminal"].clone();
+    assert_eq!(terminal["owner"], "drawer", "{terminal}");
+    assert_eq!(terminal["label"], "Google Antigravity account", "{terminal}");
 }
 
 #[cfg(unix)]

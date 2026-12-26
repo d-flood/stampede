@@ -3,27 +3,86 @@ import type { Update } from '#lib/git.ts';
 import { hostInfo } from '#lib/host-info.svelte.ts';
 import { SvelteSet } from 'svelte/reactivity';
 
-type Phase = 'queued' | 'checking' | 'installing' | 'updating' | 'signingIn';
-type WorkDetails = {
+export type Phase = 'queued' | 'checking' | 'installing' | 'updating' | 'signingIn' | 'signingOut';
+export type AuthMode = 'auto' | 'browser' | 'code';
+
+export type Account = {
+	identity?: string;
+	detail?: string;
+	method: 'oauth' | 'api-key' | 'adc' | 'gh-cli' | 'env' | 'unknown';
+	canSignOut: boolean;
+	sourceHint?: string;
+};
+
+export type IntegrationAccount = {
+	id: string;
+	label: string;
+	method: string;
+	active: boolean;
+	identity?: string;
+};
+
+export type Integration = {
+	id: string;
+	name: string;
+	accounts: IntegrationAccount[];
+};
+
+export type AuthPrompt =
+	| { kind: 'browser'; url?: string; openedOnHost: boolean; canUseCode: boolean }
+	| { kind: 'deviceCode'; url: string; code: string }
+	| { kind: 'pasteCode'; url: string; prompt: string; notice?: string; submitting: boolean };
+
+export type WorkDetails = {
 	version: string | null;
 	update: string | null;
 	required: boolean;
 	configured: boolean;
 	phase: Phase | null;
 	error: string | null;
+	errorDetail?: string | null;
+	auth?: AuthPrompt | null;
 	unchecked: boolean;
 };
-export type ToolkitAgent = { agent: Agent; name: string; installed: boolean; signedIn: boolean | null; featured: boolean; work?: WorkDetails };
-export type SetupStep = 'install' | 'signin';
-type Request = { action: 'connect'; agent: Agent } | { action: 'update'; agents: Agent[]; stampede?: string } | { action: 'check' };
+
+export type ToolkitAgent = {
+	agent: Agent;
+	name: string;
+	installed: boolean;
+	signedIn: boolean | null;
+	featured: boolean;
+	account?: Account | null;
+	integrations?: Integration[];
+	work?: WorkDetails;
+};
+
+export type SetupStep = 'install' | 'signin' | 'terminal';
+
+type Request =
+	| { action: 'connect'; agent: Agent; remote?: boolean; mode?: AuthMode }
+	| { action: 'signIn'; agent: Agent; remote?: boolean; mode?: AuthMode; integrationId?: string; methodId?: string }
+	| { action: 'switchAccount'; agent: Agent; remote?: boolean; mode?: AuthMode; credentialId?: string }
+	| { action: 'signOut'; agent: Agent; credentialId?: string }
+	| { action: 'submitCode'; agent: Agent; code: string }
+	| { action: 'cancelAuth'; agent: Agent }
+	| { action: 'update'; agents: Agent[]; stampede?: string }
+	| { action: 'check' };
 
 export const phaseLabels: Record<Phase, string> = {
 	queued: 'Queued',
 	checking: 'Checking…',
 	installing: 'Installing…',
 	updating: 'Updating…',
-	signingIn: 'Waiting for sign-in…'
+	signingIn: 'Waiting for sign-in…',
+	signingOut: 'Signing out…'
 };
+
+/** Whether this Device appears to be accessing Stampede from a remote host rather than localhost. */
+export function remoteBrowser() {
+	if (typeof window === 'undefined') return false;
+	const host = window.location.hostname;
+	return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' && host !== '[::1]';
+}
 
 /** Whether the Host is working, rather than waiting on its queue, a Chat or someone. */
 export function underway(state?: string | null) {
@@ -75,7 +134,7 @@ async function send(request?: Request) {
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify(request)
 		});
-		if (response.status === 409) return await response.text();
+		if (response.status === 409 || response.status === 400) return await response.text();
 		if (!response.ok) throw new Error(await response.text());
 		const entries: ToolkitAgent[] = await response.json();
 		if (current === generation) agents = entries;
@@ -96,17 +155,54 @@ export async function checkToolkit() {
 }
 
 function mark(chosen: Agent[], phase: Phase | null, error: string | null = null) {
-	agents = agents?.map((entry) => entry.work && (entry.work.phase ?? 'queued') === 'queued' && chosen.includes(entry.agent) ? { ...entry, work: { ...entry.work, phase, error } } : entry);
+	agents = agents?.map((entry) =>
+		entry.work && (entry.work.phase ?? 'queued') === 'queued' && chosen.includes(entry.agent)
+			? { ...entry, work: { ...entry.work, phase, error, errorDetail: error ? entry.work.errorDetail : null, auth: null } }
+			: entry
+	);
 }
 
 /** Queues Agents behind any already being set up; false when the Host could not be asked. */
 export async function setUp(request: Request & { action: 'connect' | 'update' }) {
 	const chosen = request.action === 'connect' ? [request.agent] : request.agents;
+	const body = request.action === 'connect' ? { ...request, remote: request.remote ?? remoteBrowser() } : request;
 	if (request.action === 'connect') connecting.add(request.agent);
 	mark(chosen, 'queued');
-	const refusal = await send(request);
+	const refusal = await send(body);
 	if (refusal) mark(chosen, null, refusal);
 	return !refusal;
+}
+
+export async function signIn(agent: Agent, options: { mode?: AuthMode; remote?: boolean; integrationId?: string; methodId?: string } = {}) {
+	connecting.add(agent);
+	mark([agent], 'queued');
+	const refusal = await send({ action: 'signIn', agent, remote: options.remote ?? remoteBrowser(), mode: options.mode, integrationId: options.integrationId, methodId: options.methodId });
+	if (refusal) mark([agent], null, refusal);
+	return !refusal;
+}
+
+export async function switchAccount(agent: Agent, options: { mode?: AuthMode; remote?: boolean; credentialId?: string } = {}) {
+	connecting.add(agent);
+	mark([agent], 'queued');
+	const refusal = await send({ action: 'switchAccount', agent, remote: options.remote ?? remoteBrowser(), mode: options.mode, credentialId: options.credentialId });
+	if (refusal) mark([agent], null, refusal);
+	return !refusal;
+}
+
+export async function signOut(agent: Agent, credentialId?: string) {
+	mark([agent], 'queued');
+	const refusal = await send({ action: 'signOut', agent, credentialId });
+	if (refusal) mark([agent], null, refusal);
+	return !refusal;
+}
+
+/** Submits a pasted authorization code to an active sign-in flow; resolves to an error string when refused. */
+export async function submitAuthCode(agent: Agent, code: string) {
+	return send({ action: 'submitCode', agent, code });
+}
+
+export async function cancelAuth(agent: Agent) {
+	return send({ action: 'cancelAuth', agent });
 }
 
 function connected({ installed, signedIn, work }: ToolkitAgent) {

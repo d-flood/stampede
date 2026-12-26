@@ -78,9 +78,11 @@ enum Control {
     #[serde(rename = "terminal.detach")]
     Detach { channel: u32 },
     #[serde(rename = "setup.install")]
-    SetupInstall { agent: Agent, project_id: String },
+    SetupInstall { agent: Agent, #[serde(default)] project_id: Option<String> },
     #[serde(rename = "setup.signin")]
-    SetupSignIn { agent: Agent, project_id: String },
+    SetupSignIn { agent: Agent, #[serde(default)] project_id: Option<String> },
+    #[serde(rename = "setup.terminal")]
+    SetupTerminal { agent: Agent, #[serde(default)] project_id: Option<String> },
     #[serde(rename = "cloud.recovery.acknowledge")]
     AcknowledgeRecovery,
     #[serde(rename = "terminal.notice.acknowledge")]
@@ -708,8 +710,9 @@ impl Device {
                     eprintln!("cannot acknowledge the Terminal notice: {error}");
                 }
             }
-            Control::SetupInstall { agent, project_id } => self.set_up(agent, &project_id, toolkit::Step::Install).await,
-            Control::SetupSignIn { agent, project_id } => self.set_up(agent, &project_id, toolkit::Step::SignIn).await,
+            Control::SetupInstall { agent, project_id } => self.set_up(agent, project_id.as_deref(), toolkit::Step::Install).await,
+            Control::SetupSignIn { agent, project_id } => self.set_up(agent, project_id.as_deref(), toolkit::Step::SignIn).await,
+            Control::SetupTerminal { agent, project_id } => self.set_up(agent, project_id.as_deref(), toolkit::Step::Terminal).await,
             Control::Close { terminal_id } => self.terminals.close(&terminal_id),
             Control::Submit { terminal_id, text } => {
                 if let Err(error) = self.terminals.submit(&terminal_id, &self.id, text) {
@@ -1318,19 +1321,20 @@ impl Device {
         }
     }
 
-    async fn set_up(&self, agent: Agent, project_id: &str, step: toolkit::Step) {
-        if self.config.borrow().edition == Edition::Work { return; }
-        let Some(project) = self.projects.list().iter().find(|project| project.id == project_id).cloned() else {
-            return eprintln!("cannot set up {} in {project_id}: not open", agent.name());
+    async fn set_up(&self, agent: Agent, project_id: Option<&str>, step: toolkit::Step) {
+        let (owner, cwd) = match project_id.and_then(|id| self.projects.list().iter().find(|project| project.id == id).cloned()) {
+            Some(project) => (Owner::Project(project.id), PathBuf::from(project.path)),
+            None => (Owner::Drawer, crate::home()),
         };
         let config = self.config.borrow().clone();
-        match toolkit::open(&self.terminals, &project, agent, step, &config).await {
+        match toolkit::open(&self.terminals, owner, &cwd, agent, step, &config).await {
             Ok(terminal) => {
                 send(&self.outgoing, json!({ "type": "terminal.created", "terminal": terminal }));
                 let (terminals, app) = (Arc::clone(&self.terminals), self.app.clone());
                 tokio::spawn(async move {
                     terminals.exited(&terminal.id).await;
                     toolkit::work::report(&app, false).await;
+                    crate::usage::refresh_agent(&app.usage, &app.config, agent);
                 });
             }
             Err(error) => send(&self.outgoing, json!({

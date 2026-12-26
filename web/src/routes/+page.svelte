@@ -604,6 +604,9 @@
 					place(projectId, id);
 					choose(projectId, id);
 					if (projectId === focused?.id) closePanel();
+				} else if (message.terminal.owner === 'drawer') {
+					closePanel();
+					void drawer?.show(id);
 				}
 				break;
 			}
@@ -2084,7 +2087,7 @@
 					{#if work && (!connected || settingUp()) && !skippedSetup}
 						<h2>Connect your AI</h2>
 						<p class="lede">Which account would you like to use with Stampede Work?</p>
-						<WorkAgents />
+						<WorkAgents onterminal={(agent, step) => device.send({ type: `setup.${step}`, agent })} />
 						<Button variant="link" onclick={() => (skippedSetup = true)}>{connected ? 'Continue' : 'Skip for now'}</Button>
 					{:else}
 						{#if work}
@@ -2227,7 +2230,7 @@
 	{marks}
 	onclosechat={closeChat}
 	onrigs={() => openTabPicker(DRAWER)}
-	onsetup={focused ? (agent, step) => (device.send({ type: `setup.${step}`, agent, projectId: focused.id }), drawer?.close()) : undefined}
+	onsetup={(agent, step) => (device.send({ type: `setup.${step}`, agent, projectId: focused?.id }), focused && drawer?.close())}
 >
 	{#snippet chatView(chat, active, focused)}
 		{#if mountChat(chat, active)}

@@ -120,6 +120,66 @@ impl Connection {
     }
 }
 
+pub(crate) async fn auth_status(env: &BTreeMap<String, String>) -> io::Result<copilot_sdk::GetAuthStatusResponse> {
+    let cwd = crate::home();
+    let executable = env.get("COPILOT_CLI_PATH").cloned().or_else(|| std::env::var("COPILOT_CLI_PATH").ok()).unwrap_or_else(|| "copilot".to_owned());
+    let mut command = Command::new(crate::programs::resolve(&executable, env.get("PATH").map(String::as_str)));
+    command.args(["--server", "--stdio"])
+        .current_dir(&cwd).envs(env)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = crate::processes::spawn_agent_async(&mut command)?;
+    let result = async {
+        let client = Client::from_streams(ClientMode::CodingAgent, child.stdout.take().unwrap(), child.stdin.take().unwrap(), cwd).map_err(io::Error::other)?;
+        rpc(client.verify_protocol_version()).await?;
+        let status = rpc(client.get_auth_status()).await?;
+        let _ = timeout(Duration::from_secs(2), client.stop()).await;
+        Ok(status)
+    }.await;
+    let _ = child.kill().await;
+    result
+}
+
+pub(crate) async fn logout(env: &BTreeMap<String, String>) -> io::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let cwd = crate::home();
+    let executable = env.get("COPILOT_CLI_PATH").cloned().or_else(|| std::env::var("COPILOT_CLI_PATH").ok()).unwrap_or_else(|| "copilot".to_owned());
+    let mut command = Command::new(crate::programs::resolve(&executable, env.get("PATH").map(String::as_str)));
+    command.args(["--acp", "--stdio"])
+        .current_dir(&cwd).envs(env)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = crate::processes::spawn_agent_async(&mut command)?;
+    let result = async {
+        let mut stdin = child.stdin.take().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        async fn send_line(stdin: &mut tokio::process::ChildStdin, payload: Value) -> io::Result<()> {
+            let mut line = serde_json::to_vec(&payload)?;
+            line.push(b'\n');
+            stdin.write_all(&line).await?;
+            stdin.flush().await
+        }
+        send_line(&mut stdin, json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "protocolVersion": 1, "clientCapabilities": {}, "clientInfo": { "name": "Stampede", "version": env!("CARGO_PKG_VERSION") } }
+        })).await?;
+        let _ = timeout(Duration::from_secs(8), lines.next_line()).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "GitHub Copilot took too long to initialize."))??;
+        send_line(&mut stdin, json!({ "jsonrpc": "2.0", "id": 2, "method": "logout", "params": {} })).await?;
+        while let Some(line) = timeout(Duration::from_secs(8), lines.next_line()).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "GitHub Copilot took too long to sign out."))?? {
+            let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+            if message["id"] == 2 {
+                if let Some(error) = message.get("error") {
+                    return Err(io::Error::other(error["message"].as_str().unwrap_or("GitHub Copilot sign-out failed.").to_owned()));
+                }
+                return Ok(());
+            }
+        }
+        Err(io::Error::other("GitHub Copilot exited before sign-out completed."))
+    }.await;
+    let _ = child.kill().await;
+    result
+}
+
 async fn rpc<T>(future: impl std::future::Future<Output = Result<T, copilot_sdk::Error>>) -> io::Result<T> {
     timeout(RPC_TIMEOUT, future).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "GitHub Copilot took too long to respond"))?.map_err(io::Error::other)
 }

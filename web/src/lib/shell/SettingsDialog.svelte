@@ -16,7 +16,6 @@
 	import { themeBar, type Slot, type ThemeChoice } from '#lib/themes.svelte.ts';
 	import WorkAgents from '#lib/shell/WorkAgents.svelte';
 	import { checkToolkit, loadToolkit, phaseLabels, ready, setUp, setupBusy, setupError, stampedeReplacing, toolkit, underway } from '#lib/toolkit.svelte.ts';
-	import AgentSetup from '#lib/shell/AgentSetup.svelte';
 	import ClipEditor from '#lib/shell/ClipEditor.svelte';
 	import RigEditor from '#lib/shell/RigEditor.svelte';
 	import FontSwitcher from '#lib/shell/FontSwitcher.svelte';
@@ -1173,12 +1172,7 @@
 					</section>
 				{:else if current === 'agents'}
 					<div class="toolkit" {@attach () => void loadToolkit()}>
-						{#if work}
-							<WorkAgents settings />
-						{:else if toolkit()}
-							<AgentSetup agents={toolkit()!} onsetup={projectId && device ? (agent, step) => { device.send({ type: `setup.${step}`, agent, projectId }); open = false; } : undefined} />
-						{/if}
-						{#if !work && !projectId}<p>Open a Project to install or sign in to an Agent.</p>{/if}
+						<WorkAgents settings onterminal={device ? (agent, step) => { device.send({ type: `setup.${step}`, agent, projectId }); open = false; } : undefined} />
 					</div>
 					<div class="group">
 						<section class="row" aria-labelledby="commit-rig-label">

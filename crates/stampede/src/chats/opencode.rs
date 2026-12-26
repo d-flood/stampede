@@ -652,6 +652,51 @@ pub async fn usage(env: &BTreeMap<String, String>) -> io::Result<Option<Vec<Read
     Ok(Some(readings(&limits["data"])))
 }
 
+/// Connected integrations from an already-running OpenCode daemon, without waking an idle one.
+pub(crate) async fn integrations_if_running(env: &BTreeMap<String, String>) -> io::Result<Option<Vec<Value>>> {
+    let Some(daemon) = pool::running(env) else { return Ok(None) };
+    let response = daemon.call(Method::GET, "/api/integration", &[], None).await?;
+    Ok(Some(response["data"].as_array().cloned().unwrap_or_default()))
+}
+
+pub(crate) async fn activate_credential(data_dir: &Path, env: &BTreeMap<String, String>, credential_id: &str) -> io::Result<()> {
+    let lease = pool::acquire(data_dir, env).await?;
+    let path = format!("/api/credential/{credential_id}/activate");
+    lease.daemon.call(Method::POST, &path, &[], None).await.map(|_| ())
+}
+
+pub(crate) async fn delete_credential(data_dir: &Path, env: &BTreeMap<String, String>, credential_id: &str) -> io::Result<()> {
+    let lease = pool::acquire(data_dir, env).await?;
+    let path = format!("/api/credential/{credential_id}");
+    lease.daemon.call(Method::DELETE, &path, &[], None).await.map(|_| ())
+}
+
+pub(crate) async fn start_oauth(data_dir: &Path, env: &BTreeMap<String, String>, integration_id: &str, method_id: &str) -> io::Result<Value> {
+    let lease = pool::acquire(data_dir, env).await?;
+    let path = format!("/api/integration/{integration_id}/connect/oauth");
+    let response = lease.daemon.call(Method::POST, &path, &[], Some(json!({ "methodID": method_id }))).await?;
+    Ok(response["data"].clone())
+}
+
+pub(crate) async fn oauth_status(data_dir: &Path, env: &BTreeMap<String, String>, integration_id: &str, attempt_id: &str) -> io::Result<Value> {
+    let lease = pool::acquire(data_dir, env).await?;
+    let path = format!("/api/integration/{integration_id}/connect/oauth/{attempt_id}");
+    let response = lease.daemon.call(Method::GET, &path, &[], None).await?;
+    Ok(response["data"].clone())
+}
+
+pub(crate) async fn complete_oauth(data_dir: &Path, env: &BTreeMap<String, String>, integration_id: &str, attempt_id: &str, code: Option<&str>) -> io::Result<()> {
+    let lease = pool::acquire(data_dir, env).await?;
+    let path = format!("/api/integration/{integration_id}/connect/oauth/{attempt_id}/complete");
+    lease.daemon.call(Method::POST, &path, &[], Some(json!({ "code": code }))).await.map(|_| ())
+}
+
+pub(crate) async fn cancel_oauth(data_dir: &Path, env: &BTreeMap<String, String>, integration_id: &str, attempt_id: &str) -> io::Result<()> {
+    let lease = pool::acquire(data_dir, env).await?;
+    let path = format!("/api/integration/{integration_id}/connect/oauth/{attempt_id}");
+    lease.daemon.call(Method::DELETE, &path, &[], None).await.map(|_| ())
+}
+
 fn readings(limits: &Value) -> Vec<Reading> {
     let reading = |window: Window, spent: Option<f64>, limit: f64, resets_at: &Value| {
         Some(Reading::new(Agent::Opencode, window, spent? / limit, resets_at.as_f64().map(|at| at as u64)))

@@ -115,7 +115,6 @@
 	}
 
 	const canTerminal = $derived(supports(hostInfo(), 'terminals'));
-	const stranded = $derived(hostInfo().edition !== 'work' && !onsetup && toolkit()?.some(ready) === false);
 	const tabs = $derived([...chats.map((chat) => ({ id: chat.id, chat })), ...terminals.map((terminal) => ({ id: terminal.id, terminal }))]);
 	const selectable = (tab: (typeof tabs)[number]) => ('chat' in tab ? !tab.chat.closing : tab.terminal.state !== 'closing');
 	const active = $derived(tabs.find((tab) => tab.id === chosen && selectable(tab)) ?? tabs.findLast(selectable));
@@ -563,7 +562,7 @@
 			<div class="start" {@attach enter}>
 				<div class="pad">
 					<h2>Drawer</h2>
-					<p>{terminalPromoted() ? 'Chats and Terminals' : 'Chats'} that belong to no Project, for quick one-offs.{#if stranded} Open a Project on this Host to set up an Agent.{/if}</p>
+					<p>{terminalPromoted() ? 'Chats and Terminals' : 'Chats'} that belong to no Project, for quick one-offs.</p>
 					<LaunchpadCards {items} shown={4} agents={toolkit()} {onrigs} {onsetup} />
 				</div>
 			</div>
