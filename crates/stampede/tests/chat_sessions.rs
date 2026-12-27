@@ -589,6 +589,11 @@ async fn a_past_claude_session_opens_dormant_and_resumes_from_a_store_matching_r
     assert_eq!(record["agentSession"], COLOR);
     assert!(record["agentVersion"].is_string());
 
+    // The turn ends before its reply reaches the session file, which restarting reads.
+    let path = sessions(&server).join(format!("{COLOR}.jsonl"));
+    timeout(Duration::from_secs(10), async {
+        while !fs::read_to_string(&path).unwrap().contains("Mango") { tokio::time::sleep(Duration::from_millis(20)).await; }
+    }).await.expect("the reply was never recorded");
     control(&mut socket, json!({ "type": "chat.restart", "chatId": chat_id })).await;
     while !next_control(&mut socket, "chats.changed").await["chats"].as_array().unwrap().iter().any(|chat| chat["id"] == chat_id && chat["dormant"] == true) {}
     assert_eq!(turn(&mut socket, chat_id, "Now name a fruit in one word.").await, ["working", "done"], "a message sent during the restart was lost");
