@@ -1,3 +1,9 @@
+## 0.19.0
+
+- General now switches to Home’s default Rig even if it can’t prepare a summary, and you can close its Chat and start a fresh Session on another Rig. On phones, Home stays in the Project rail and leaves more room in the header.
+- Point at a message in a Chat, or tap it on a phone, to see when it was sent. Google Antigravity doesn't record message times, so its Chats don't show them.
+- History no longer shows a blank row for an OpenCode Chat in a worktree that was closed before its first message.
+
 ## 0.18.0
 
 - Settings → Agents now shows which account each Agent is signed in to, lets you sign in, sign out and switch accounts, and shows live progress while an Agent installs, with a Cancel button. You can also switch or remove OpenCode accounts there.
