@@ -235,7 +235,7 @@ One conversation with Home, kept when its Chat closes and able to span several S
 _Avoid_: Session, Subagent
 
 **General**:
-Home’s permanent Thread, kept as one continuous conversation across Sessions on Home’s default Rig. Home carries a short summary forward and can look back through the earlier conversation.
+Home’s permanent Thread on its default Rig. When the Rig changes, Home carries a short summary or excerpts forward when available. Starting a clean Session keeps Home’s memories and the Thread’s history without carrying over the previous Session’s context.
 _Avoid_: lead, master Thread
 
 **Temporary Thread**:

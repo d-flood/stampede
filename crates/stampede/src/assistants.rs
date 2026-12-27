@@ -334,17 +334,25 @@ impl Assistants {
 
     /// Replaces a Thread's Chat with one on `rig` in a new Session, which gets `handoff` as its first message and nothing else of the Thread.
     /// The Thread keeps the Chat it has, named by `from`, unless the new one starts.
-    pub async fn renew(&self, thread_id: &str, from: Option<&str>, rig: &str, handoff: Option<&str>) -> io::Result<()> {
+    pub async fn renew(&self, thread_id: &str, from: Option<&str>, rig: &str, handoff: Option<&str>, revision: Option<i64>) -> io::Result<()> {
         let _opening = self.opening.lock().await;
         let (assistant, thread) = self.thread(thread_id).ok_or_else(|| io::Error::other(self.missing(thread_id)))?;
-        if thread.default { return Err(io::Error::other("General manages its own context. Start a new Thread for a separate conversation.")); }
+        if thread.default {
+            if revision != Some(assistant.revision) { return Err(io::Error::other("General’s default Rig changed. Review it, then try again.")); }
+            if handoff.is_some() { return Err(io::Error::other("Start General with a clean Session.")); }
+        }
         if thread.chat_id.as_deref() != from { return Err(io::Error::other("This Thread changed on another Device. Review it, then try again.")); }
         if handoff.is_some_and(|text| text.trim().is_empty()) { return Err(io::Error::other("Write the Handoff first.")); }
         let rig = self.rig(rig)?;
         if from.is_some_and(|id| !self.chats.idle(id)) { return Err(io::Error::other(BUSY)); }
         let workspace = self.directory(&assistant.id, &thread);
         private_dir(&workspace)?;
-        let chat = self.chats.create_ready(Owner::Assistant(assistant.id), &workspace, &rig).await?;
+        let owner = Owner::Assistant(assistant.id);
+        let chat = if thread.default {
+            self.chats.create_dormant(owner, &workspace, &rig).await?
+        } else {
+            self.chats.create_ready(owner, &workspace, &rig).await?
+        };
         let replaced = async {
             if let Some(id) = from {
                 self.link_open(id).await?;
@@ -405,11 +413,12 @@ impl Assistants {
                 if began == Began::Handoff {
                     db.execute("INSERT OR IGNORE INTO evidence(thread, epoch, project, path) SELECT e.thread, t.epoch + 1, e.project, e.path FROM evidence e JOIN threads t ON t.id = e.thread AND t.epoch = e.epoch WHERE t.id = ?", [&thread])?;
                 }
-                db.execute("UPDATE threads SET epoch = epoch + 1 WHERE id = ?", [&thread])?;
+                db.execute("UPDATE assistants SET default_rig = ?, revision = revision + 1 WHERE id = (SELECT assistant FROM threads WHERE id = ? AND is_default)", [&rig, &thread])?;
+                db.execute("UPDATE threads SET epoch = epoch + 1, reviewed = NULL, continuity_problem = NULL WHERE id = ?", [&thread])?;
             } else {
                 db.execute("UPDATE threads SET epoch = COALESCE((SELECT epoch FROM sessions WHERE thread = ?1 ORDER BY position DESC LIMIT 1), epoch) WHERE id = ?1 AND NOT is_default", [&thread])?;
             }
-            db.execute("UPDATE threads SET chat = ?, began = ?, rig = CASE WHEN NOT is_default THEN ? END WHERE id = ?", params![chat, began.map(Began::name), rig, thread]).map(|_| ())
+            db.execute("UPDATE threads SET chat = ?, began = COALESCE(?, CASE WHEN is_default THEN began END), rig = CASE WHEN NOT is_default THEN ? END WHERE id = ?", params![chat, began.map(Began::name), rig, thread]).map(|_| ())
         }).await
     }
 

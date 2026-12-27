@@ -29,6 +29,7 @@ struct Review {
     rig: Rig,
     stamp: String,
     due: i64,
+    switching: bool,
 }
 
 pub fn follow(automations: Arc<Automations>) {
@@ -79,13 +80,15 @@ impl Assistants {
         let rig = self.rig(&home.default_rig).ok()?;
         let reset = thread.copied.iter().any(|copied| copied.current);
         let ended = chat.ended.is_some() || chat.gone;
-        let stamp = format!("{}:{}:{}:{}:{}:{ended}", session.session_id, chat.status_since, home.revision, home.scope_revision, home.taught);
+        let switching = rig.name != chat.rig || rig.agent != chat.agent;
+        let mut stamp = format!("{}:{}:{}:{}:{}:{ended}", session.session_id, chat.status_since, home.revision, home.scope_revision, home.taught);
+        if switching { stamp.push_str(&format!(":{}:{}", chat.id, snapshot.seq)); }
         if thread.reviewed.as_ref() == Some(&stamp) { return None; }
-        let due = if reset || rig.name != chat.rig || ended { 0 } else {
+        let due = if reset || switching || ended { 0 } else {
             if chat.failed() || self.chats.cut_short(&chat.id).is_some() { return None; }
             deadline(chat.status_since, chat.context, snapshot.characters)? as i64
         };
-        Some(Review { home, thread, snapshot, rig, stamp, due })
+        Some(Review { home, thread, snapshot, rig, stamp, due, switching })
     }
 
     async fn prepare_general(self: &Arc<Self>, review: &Review) -> io::Result<()> {
@@ -94,11 +97,27 @@ impl Assistants {
             params![stamp, thread, stamp])? > 0)).await?;
         if !claimed { return Ok(()); }
         let reset = review.thread.copied.iter().any(|copy| copy.current);
-        let summary = if reset {
-            String::new()
+        let (summary, warning) = if reset {
+            (String::new(), None)
         } else {
-            let Some(summary) = self.summarize_general(review).await? else { return Ok(()) };
-            summary
+            match self.summarize_general(review).await {
+                Ok(Some(summary)) => (summary, None),
+                Ok(None) => return Ok(()),
+                Err(error) if review.switching => {
+                    eprintln!("cannot summarize General while switching Rigs: {error}");
+                    let chat = &review.snapshot.chat;
+                    let items = self.sessions.stored(&chat.session_key().unwrap(), false).await.unwrap_or_default();
+                    let db = self.db.lock().unwrap();
+                    let summary = available(&db, &review.home.id, Some(&chat.id), &items).map_err(io::Error::other)?;
+                    let warning = if summary.is_empty() {
+                        "General switched Rigs without a summary. Earlier messages remain in history."
+                    } else {
+                        "General couldn’t prepare a summary. It switched Rigs with excerpts from the available history."
+                    };
+                    (summary, Some(warning))
+                }
+                Err(error) => return Err(error),
+            }
         };
         let _opening = self.opening.lock().await;
         let (host, snapshot, rig) = (Arc::clone(self), review.snapshot.clone(), review.rig.clone());
@@ -110,7 +129,7 @@ impl Assistants {
                 WHERE t.id = ? AND t.chat = ? AND a.enabled = 1 AND a.revision = ? AND a.taught = ? AND a.scope_revision = ?)",
                 params![thread, snapshot.chat.id, home.revision, home.taught, home.scope_revision], |row| row.get::<_, bool>(0)).map_err(io::Error::other)?;
             if !current { return Ok(()); }
-            advance(&tx, &thread, &summary).map_err(io::Error::other)?;
+            advance(&tx, &thread, &summary, warning).map_err(io::Error::other)?;
             if host.chats.rotate_general(&snapshot, &rig, reset, || tx.commit().map_err(io::Error::other))? {
                 publish(&db, &host.changed).map_err(io::Error::other)?;
             }
@@ -127,12 +146,11 @@ impl Assistants {
             let summary = if scope::copied(db, &thread, &excluded)?.iter().any(|copy| copy.current) {
                 String::new()
             } else {
-                let prior = old.as_deref().map(|id| latest(db, id)).transpose()?.flatten().unwrap_or_default();
-                excerpts(&format!("{prior}\n{}", recent(&items, &recall::spent(db, &home)?)))
+                available(db, &home, old.as_deref(), &items)?
             };
-            advance(db, &thread, &summary)?;
             let warning = "The previous Session couldn’t resume. General is continuing with the history available on this Host.";
-            db.execute("UPDATE threads SET chat = ?, continuity_problem = ? WHERE id = ?", params![chat, warning, thread]).map(|_| ())
+            advance(db, &thread, &summary, Some(warning))?;
+            db.execute("UPDATE threads SET chat = ? WHERE id = ?", params![chat, thread]).map(|_| ())
         }).await
     }
 
@@ -199,12 +217,17 @@ impl Assistants {
     }
 }
 
-fn advance(db: &Transaction, thread: &str, summary: &str) -> rusqlite::Result<()> {
+fn available(db: &Connection, home: &str, chat: Option<&str>, items: &[Item]) -> rusqlite::Result<String> {
+    let prior = chat.map(|id| latest(db, id)).transpose()?.flatten().unwrap_or_default();
+    Ok(excerpts(&format!("{prior}\n{}", recent(items, &recall::spent(db, home)?))))
+}
+
+fn advance(db: &Transaction, thread: &str, summary: &str, warning: Option<&str>) -> rusqlite::Result<()> {
     if !summary.is_empty() {
         db.execute("INSERT INTO continuity SELECT id, epoch, ?, ? FROM threads WHERE id = ?", params![summary, now(), thread])?;
         db.execute("INSERT OR IGNORE INTO evidence SELECT t.id, t.epoch + 1, e.project, e.path FROM evidence e JOIN threads t ON t.id = e.thread AND t.epoch = e.epoch WHERE t.id = ?", [thread])?;
     }
-    db.execute("UPDATE threads SET epoch = epoch + 1, began = NULL, reviewed = NULL, continuity_problem = NULL WHERE id = ?", [thread]).map(|_| ())
+    db.execute("UPDATE threads SET epoch = epoch + 1, began = NULL, reviewed = NULL, continuity_problem = ? WHERE id = ?", params![warning, thread]).map(|_| ())
 }
 
 fn excerpts(text: &str) -> String {

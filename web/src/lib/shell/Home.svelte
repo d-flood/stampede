@@ -71,10 +71,11 @@
 
 	const threadId = $derived(thread?.id);
 	const bound = $derived(thread?.chatId);
+	const closed = $derived(thread?.default && !!bound && !threadChat);
 	const openError = $derived(failed && failed.threadId === threadId && failed.chatId === bound ? failed.error : undefined);
 	$effect(() => {
 		void bound;
-		if (showing && threadId && !threadChat && !missingRig && !renewing && !openError) openThread(threadId);
+		if (showing && threadId && !closed && !threadChat && !missingRig && !renewing && !openError) openThread(threadId);
 	});
 
 	function openThread(threadId: string) {
@@ -157,7 +158,7 @@
 
 	/** Asks what the current Thread's next Session starts with. */
 	export function newSession() {
-		if (thread && !thread.default) renewing = true;
+		if (thread) renewing = true;
 	}
 
 	function createThread(event: SubmitEvent) {
@@ -200,12 +201,12 @@
 		const { id, chatId, sessions } = held;
 		const chat = threadChats.find((chat) => chat.id === chatId);
 		const select = () => { dismiss?.(); onshow(id); };
-		const close = closable(chat) ? () => onclosechat(chat) : undefined;
+		const close = closable(chat, held.default) ? () => onclosechat(chat) : undefined;
 		return {
 			identity: tabKey(assistantKey(assistant.id), chatId ?? id),
 			display: {
 				variant: 'agent' as const,
-				agent: chat?.agent ?? sessions.at(-1)?.key.agent ?? rigs().find(({ name }) => name === (held.rig ?? assistant.defaultRig))?.agent,
+				agent: chat?.agent ?? (held.default ? undefined : sessions.at(-1)?.key.agent) ?? rigs().find(({ name }) => name === (held.rig ?? assistant.defaultRig))?.agent,
 				dormant: !chat || chat.dormant,
 				status: !chat || chat.dormant ? undefined : status(chat),
 				...chat && marks?.get(chat.id),
@@ -213,19 +214,20 @@
 			},
 			select, close,
 			menu: [
-				held.default ? { label: 'Default Rig…', onselect: chooseDefault } : { label: 'New Session…', onselect: () => { select(); newSession(); } },
+				...(held.default ? [{ label: 'Default Rig…', onselect: chooseDefault }] : []),
+				{ label: 'New Session…', onselect: () => { select(); newSession(); } },
 				...(close ? [{ label: 'Close Chat', onselect: close }] : []),
 				...(held.default ? [] : [{ label: 'Remove Thread…', onselect: () => remove(held) }])
 			]
 		};
 	}
 
-	function closable(chat?: Chat): chat is Chat {
-		return !!chat && !chat.dormant && !chat.closing;
+	function closable(chat?: Chat, general = false): chat is Chat {
+		return !!chat && (general || !chat.dormant) && !chat.closing;
 	}
 
 	export function closeActiveTab() {
-		if (closable(threadChat)) onclosechat(threadChat);
+		if (closable(threadChat, thread?.default)) onclosechat(threadChat);
 	}
 
 	export function shownChat() {
@@ -248,7 +250,7 @@
 					{@const action = entry(assistant, held)}
 					<Menu context items={action.menu}>
 						{#snippet trigger(props)}
-							<Tab {...props} {...action.display} identity={action.identity} bottom={phone} active={held.id === thread?.id} onclick={action.select} />
+							<Tab {...props} {...action.display} identity={action.identity} bottom={phone} active={held.id === thread?.id} onclick={action.select} onclose={held.default ? action.close : undefined} />
 						{/snippet}
 					</Menu>
 				{/each}
@@ -282,7 +284,7 @@
 					{#if threadError}<div class="trust"><InlineWarning role="alert">{threadError}</InlineWarning></div>{/if}
 				</div>
 			</div>
-		{:else if showing && thread && !threadChat && openError}
+		{:else if showing && thread && !threadChat && (closed || openError)}
 			<div class="lost">
 				<div class="start transcript" {@attach followEnd}>
 					<div class="pad">
@@ -295,9 +297,9 @@
 					</div>
 				</div>
 				<div class="next">
-					<InlineWarning role="alert">{openError}</InlineWarning>
-					<Button onclick={() => openThread(thread.id)}>Try again</Button>
-					{#if !thread.default}<Button variant="primary" onclick={newSession}>New Session…</Button>{/if}
+					{#if openError}<InlineWarning role="alert">{openError}</InlineWarning>{/if}
+					<Button onclick={() => openThread(thread.id)}>{openError ? 'Try again' : 'Reopen Chat'}</Button>
+					<Button variant="primary" onclick={newSession}>New Session…</Button>
 				</div>
 			</div>
 		{/if}
@@ -315,7 +317,7 @@
 {/snippet}
 
 {#if defaults && assistant}
-	<Dialog bind:open={defaults} title="Default Rig" dismissible={!changing} description="General switches once it’s idle. New Threads start with this Rig unless you choose another. Existing Threads keep their Rig.">
+	<Dialog bind:open={defaults} title="Default Rig" dismissible={!changing} description="General switches once it’s idle and carries over a summary or recent excerpts when available. New Threads start with this Rig unless you choose another.">
 		<div class="naming">
 			<Select aria-label="Default Rig" bind:value={pendingRig} disabled={changing}>{@render options()}</Select>
 			<p>Home automatically summarizes long conversations in General while you’re away. This can use your Rig’s credits.</p>
@@ -344,9 +346,9 @@
 	{/snippet}
 </Dialog>
 
-{#if renewing && assistant && thread && !thread.default}
+{#if renewing && assistant && thread}
 	{#await loadNewSession() then { default: NewSession }}
-		<NewSession bind:open={renewing} {device} {thread} chat={threadChat} defaultRig={thread.rig ?? assistant.defaultRig} />
+		<NewSession bind:open={renewing} {device} {thread} chat={threadChat} defaultRig={thread.rig ?? assistant.defaultRig} revision={thread.default ? assistant.revision : undefined} />
 	{/await}
 {/if}
 

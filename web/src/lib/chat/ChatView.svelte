@@ -12,7 +12,7 @@
 <script lang="ts">
 	import { automations, reports as readReports, type Report } from '#lib/automations.svelte.ts';
 	import { sessionKey } from '#lib/shell/session-search.svelte.ts';
-	import { cancelSummary, discardDirected, earlierSessions, linkedById, linkedChat, linkedStatus, originOf, projectLinks, threadOf } from '#lib/assistants.svelte.ts';
+	import { assistantOfThread, cancelSummary, discardDirected, earlierSessions, linkedById, linkedChat, linkedStatus, originOf, projectLinks, threadOf } from '#lib/assistants.svelte.ts';
 	import ChatComposer from '#lib/chat/ChatComposer.svelte';
 	import Directing from '#lib/chat/Directing.svelte';
 	import EarlierSessions from '#lib/chat/EarlierSessions.svelte';
@@ -82,6 +82,8 @@
 	/** A Thread keeps one Chat, so nothing branches from it. */
 	const branching = $derived(!assistantOf(owner));
 	const thread = $derived(threadOf(chat.id));
+	const defaultRig = $derived(thread?.default ? assistantOfThread(thread.id)?.defaultRig : undefined);
+	const switching = $derived(!!defaultRig && defaultRig !== chat.rig);
 	const copied = $derived(thread?.copied?.filter(({ current }) => current) ?? []);
 	const earlier = $derived(thread && earlierSessions(thread, chat));
 	const session = $derived(chat.agentSession && chat.sessionStore ? sessionKey({ key: { agent: chat.agent, store: chat.sessionStore, sessionId: chat.agentSession } }) : '');
@@ -379,7 +381,7 @@
 	const picker = $derived(
 		continuable
 			? { rigs: targets.map(({ name, agent }) => ({ label: name, icon: logos[agent] })), current: target ? targets.indexOf(target) : -1, onpick: (index: number) => (chosenTarget = targets[index].name) }
-			: resumable && chat.rigs
+			: resumable && !thread?.default && chat.rigs
 				? { rigs: chat.rigs.map((label) => ({ label, icon: logos[chat.agent] })), current: chat.rigs.indexOf(chat.rig), onpick: (index: number) => device.send({ type: 'chat.rig', chatId: chat.id, rig: chat.rigs![index] }) }
 				: undefined
 	);
@@ -791,6 +793,11 @@
 						<Button size="sm" onclick={() => device.send({ type: 'sessions.dismiss', key })}>Dismiss</Button>
 					{/if}
 				</div>
+			{:else if switching && !copied.length}
+				<div class="ended">
+					<p role="status">General is switching from {chat.rig} to {defaultRig}.</p>
+					{#if onnewsession}<Button size="sm" disabled={!live} onclick={onnewsession}>New Session…</Button>{/if}
+				</div>
 			{:else if copied.length}
 				<div class="ended">
 					<InlineWarning>This Session read {copied.map(({ path }) => basename(path, hostInfo())).join(', ')} before you excluded {copied.length > 1 ? 'them' : 'it'}, and may repeat it.</InlineWarning>
@@ -804,7 +811,7 @@
 					<InlineWarning>No checkout of this repository could be verified.</InlineWarning>
 				{/if}
 			{:else if !continuable || !onnewsession}
-				<ChatComposer bind:this={composer} general={thread?.default} {device} {chat} {history} {shelling} {shell} {live} {request} {capabilities} sidePending={attachment.side.thread.some(({ state }) => state === 'asking')} {settings} ready={resumable ? !!options : capabilities.ready} {choices} {branches} {focused} rigPicker={picker} onreach={reach} onrun={run} oncontinue={continuable && target ? continueWith : undefined} />
+				<ChatComposer bind:this={composer} general={thread?.default} {device} {chat} {history} {shelling} {shell} live={live && (!switching || chat.status !== 'done' || !!request)} {request} {capabilities} sidePending={attachment.side.thread.some(({ state }) => state === 'asking')} {settings} ready={resumable ? !!options : capabilities.ready} {choices} {branches} {focused} rigPicker={picker} onreach={reach} onrun={run} oncontinue={continuable && target ? continueWith : undefined} />
 			{/if}
 		{:else}
 			<div class="subagent"><span>Subagent</span><Button onclick={() => onopen([])}>Back to Main</Button></div>
@@ -848,7 +855,7 @@
 	.subagent span, .failure { color: var(--muted-fg); }
 	.destination { overflow-wrap: anywhere; color: var(--muted-fg); font-size: var(--font-size-sm); }
 	.ended { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-lg); color: var(--muted-fg); font-size: var(--font-size-sm); }
-	.ended p { margin: 0; }
+	.ended p { margin: 0; overflow-wrap: anywhere; }
 	.lasting { margin: 0; color: var(--muted-fg); font-family: var(--font-ui); font-size: var(--font-size-sm); text-align: center; text-wrap: balance; }
 	.failure { margin: 0; overflow-wrap: anywhere; }
 	.report { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-lg); }

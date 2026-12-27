@@ -93,7 +93,7 @@
 				<div class="missing"><Loading label="Loading earlier messages…" /></div>
 			{/if}
 		</section>
-		{#if next && !continuous}
+		{#if next && (!continuous || next.began)}
 			<div class="boundary">
 				<h3>New {agentNames[next.agent]} Session</h3>
 				<p>{next.began === 'handoff' ? 'It got only the Handoff below. The messages above are history.' : next.began === 'clean' ? 'It started clean. The messages above are history.' : 'The messages above are history.'}</p>

@@ -390,7 +390,7 @@ export type ClientMessage =
 	| { type: 'thread.create'; assistantId: string; title: string; rig?: string; temporary?: boolean }
 	| { type: 'thread.open'; threadId: string }
 	/** Replaces the Chat the Thread has, `chatId`, with one in a new Session that gets only `handoff`. */
-	| { type: 'thread.renew'; threadId: string; chatId?: string; rig: string; handoff?: string }
+	| { type: 'thread.renew'; threadId: string; chatId?: string; rig: string; handoff?: string; revision?: number }
 	| { type: 'thread.earlier'; threadId: string; key: SessionKey; before?: number }
 	| { type: 'chat.handoff'; chatId: string; rig: string; focus: string }
 	| { type: 'chat.handoff.cancel'; chatId: string }

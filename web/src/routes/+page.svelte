@@ -2195,9 +2195,6 @@
 				<span class="name">{label ?? hostName() ?? 'Stampede'}</span>
 				{#if focusedGit?.branch}<span class="branch">{focusedGit.branch}</span>{/if}
 			</h1>
-			{#if !atHome}
-				<IconButton label="Home" onclick={() => showHome()}><img class="home-icon" src="/icons/home.svg" alt="" /></IconButton>
-			{/if}
 			{#if hasSidebar}
 				{#if focused}{#key focused.id}<SnapshotStatus projectId={focused.id} {device} />{/key}{/if}
 				<IconButton label="Sidebar" aria-expanded={panel === 'sidebar'} onclick={() => openPanel('sidebar')}>
@@ -2307,7 +2304,7 @@
 				chats={allChats}
 				movable={false}
 				floatingNav={chat.owner !== DRAWER}
-				onnewsession={threadOf(chat.id)?.default === false ? () => homeView?.newSession() : undefined}
+				onnewsession={threadOf(chat.id) ? () => homeView?.newSession() : undefined}
 				onmoveproject={chat.owner === DRAWER ? () => (movingDrawerChat = chat.id) : undefined}
 				onchat={openChat}
 				onsource={openSource}

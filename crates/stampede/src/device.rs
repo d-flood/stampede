@@ -98,7 +98,7 @@ enum Control {
     #[serde(rename = "thread.open")]
     OpenThread { thread_id: String },
     #[serde(rename = "thread.renew")]
-    RenewThread { thread_id: String, chat_id: Option<String>, rig: String, handoff: Option<String> },
+    RenewThread { thread_id: String, chat_id: Option<String>, rig: String, handoff: Option<String>, revision: Option<i64> },
     #[serde(rename = "thread.earlier")]
     EarlierThread { thread_id: String, key: SessionKey, before: Option<usize> },
     #[serde(rename = "chat.handoff")]
@@ -775,11 +775,11 @@ impl Device {
                 let assistants = Arc::clone(&self.app.assistants);
                 self.assist(assistants.owner(&thread_id), async move { assistants.open(&thread_id).await.map(|_| None) });
             }
-            Control::RenewThread { thread_id, chat_id, rig, handoff } => {
+            Control::RenewThread { thread_id, chat_id, rig, handoff, revision } => {
                 let assistants = Arc::clone(&self.app.assistants);
                 let outgoing = self.outgoing.clone();
                 tokio::spawn(async move {
-                    match assistants.renew(&thread_id, chat_id.as_deref(), &rig, handoff.as_deref()).await {
+                    match assistants.renew(&thread_id, chat_id.as_deref(), &rig, handoff.as_deref(), revision).await {
                         Ok(()) => send(&outgoing, json!({ "type": "thread.renewed", "threadId": thread_id })),
                         Err(error) => send(&outgoing, json!({ "type": "thread.renew.error", "threadId": thread_id, "error": error.to_string() })),
                     }

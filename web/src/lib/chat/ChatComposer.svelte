@@ -174,7 +174,7 @@
 		}
 		const typed = text.trim().match(/^\/(\w+)/)?.[1];
 		if (general && typed && ['clear', 'reset', 'new', 'compact'].includes(typed)) {
-			error = 'General manages its own context. Start a new Thread for a separate conversation.';
+			error = 'Choose New Session on the General tab to start fresh.';
 			return false;
 		}
 		if (typed && ['clear', 'reset', 'new'].includes(typed) && !capabilities.commands.some(({ name }) => name === typed)) {

@@ -5,7 +5,7 @@ use super::*;
 #[derive(Clone)]
 pub(crate) struct Snapshot {
     pub chat: Chat,
-    seq: u64,
+    pub seq: u64,
     pub characters: usize,
 }
 

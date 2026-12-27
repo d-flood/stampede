@@ -191,7 +191,7 @@ async fn general_rolls_only_while_idle_and_carries_a_bounded_summary_across_rigs
     let general = home["threads"][0]["id"].clone();
     let chat = held(&mut socket, &general).await;
     turn(&mut socket, &chat, START).await;
-    control(&mut socket, json!({ "type": "thread.renew", "threadId": general, "chatId": chat, "rig": "next" })).await;
+    control(&mut socket, json!({ "type": "thread.renew", "threadId": general, "chatId": chat, "rig": "next", "revision": -1 })).await;
     assert!(next_control(&mut socket, "thread.renew.error").await["error"].as_str().unwrap().contains("General"));
     set_clock(&root, clock + 11 * MINUTE);
     reached(&root, "summary").await;
@@ -251,6 +251,40 @@ async fn general_rolls_only_while_idle_and_carries_a_bounded_summary_across_rigs
     let sent = received(root.join("next.received").to_str().unwrap());
     assert_eq!(sent[3], "Order the pipes.");
     assert!(sent[4].contains("Order the pipes."));
+}
+
+#[tokio::test]
+async fn general_switches_even_when_summarizing_fails_and_can_start_clean_on_another_rig() {
+    let prompt = "Plant apple trees. ".repeat(300);
+    let server = Server::with_prepared_root("general-switch", Vec::new(), |root| {
+        let rig = format!("[[rig]]\nname = 'first'\nagent = 'claude-code'\nenv = {{ STAMPEDE_FAKE_FIXTURE = '{0}/first.jsonl', STAMPEDE_FAKE_SUMMARY = '{0}/answer' }}\n", root.display());
+        fs::write(root.join("config.toml"), rig + CODEX + CLAUDE).unwrap();
+        write_fixture(&root.join("first.jsonl"), &said("orchard", &[(&prompt, "Next decide on irrigation.")]));
+        fs::write(root.join("answer"), "").unwrap();
+    }).await;
+    let (mut socket, _) = connect(server.port, "device").await;
+    control(&mut socket, json!({ "type": "assistant.enable", "rig": "first" })).await;
+    let home = changed(&mut socket, |_| true).await;
+    let general = &home["threads"][0]["id"];
+    let chat = held(&mut socket, general).await;
+    turn(&mut socket, &chat, &prompt).await;
+    control(&mut socket, json!({ "type": "assistant.rig", "assistantId": home["id"], "rig": "codex", "revision": home["revision"] })).await;
+    let switched = changed(&mut socket, |home| home["threads"][0]["continuityProblem"].is_string()).await;
+    let (_, hello) = connect(server.port, "observer").await;
+    assert_eq!(hello["chats"][0]["agent"], "codex");
+    assert_eq!(hello["chats"][0]["agentSession"], Value::Null);
+
+    close_chat(&mut socket, server.root.path(), &chat).await;
+    control(&mut socket, json!({ "type": "thread.renew", "threadId": general, "chatId": chat, "rig": "claude", "revision": switched["revision"] })).await;
+    let clean = changed(&mut socket, |home| home["threads"][0]["began"] == "clean").await;
+    assert_eq!(clean["defaultRig"], "claude");
+    let thread = &clean["threads"][0];
+    assert_eq!(thread["sessions"], switched["threads"][0]["sessions"]);
+    assert_eq!(thread["continuityProblem"], Value::Null);
+    assert_ne!(thread["chatId"], chat);
+    let (_, hello) = connect(server.port, "observer").await;
+    assert_eq!(hello["chats"][0]["rig"], "claude");
+    assert_eq!(hello["chats"][0]["agentSession"], Value::Null);
 }
 
 #[tokio::test]
