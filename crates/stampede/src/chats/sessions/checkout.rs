@@ -280,7 +280,7 @@ impl Sessions {
             let row = match positions.get(&key.session_id) {
                 Some(&index) => &listed[index],
                 None => {
-                    let Some(row) = catalogue.by_id(&key.session_id).await? else { continue };
+                    let Some(row) = catalogue.by_id(&key.session_id).await?.filter(|row| !row.title.trim().is_empty()) else { continue };
                     listed.push(row);
                     listed.last().unwrap()
                 }
