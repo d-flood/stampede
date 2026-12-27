@@ -59,7 +59,8 @@
 	import { nextAttention } from '#lib/shell/attention-list.ts';
 	import HistoryButton from '#lib/shell/HistoryButton.svelte';
 	import SchemeToggle from '#lib/shell/SchemeToggle.svelte';
-	import Settings, { openSettings } from '#lib/shell/Settings.svelte';
+	import Settings from '#lib/shell/Settings.svelte';
+	import { openSettings, settingsState } from '#lib/shell/settings-state.svelte.ts';
 	import { cloudRecovery } from '#lib/cloud-recovery.svelte.ts';
 	import { running } from '#lib/shell/close-terminal.ts';
 	import type { Stopped } from '#lib/shell/Stopping.svelte';
@@ -318,6 +319,7 @@
 	let movingDrawerChat = $state<string>();
 	let settle: ((opened: { projectId?: string; error?: string }) => void) | undefined;
 	let updateAvailable = $state(false);
+	const showReload = $derived(updateAvailable && device.connection !== 'reconnecting' && !movedTo);
 	let runningVersion = $state<{ version: string; released: boolean; bundled?: boolean }>();
 	const dirty = $derived(Object.values(files).flat().some((file) => file.dirty));
 	const servers = new LanguageServers(
@@ -1696,10 +1698,21 @@
 	<IconButton label="Automations" title="Automations" aria-haspopup="dialog" aria-expanded={automationsView.open} onclick={() => openAutomations()}><Alarm /></IconButton>
 {/snippet}
 
+{#snippet reloadNotice()}
+	<FloatingBar edge="top" docked={settingsState.open} tone="waiting" role="status">
+		<span>{dirty ? 'Save your edits to reload the update.' : 'Stampede updated.'}</span>
+		<Button disabled={dirty} onclick={async () => { await putLayout(deviceLayout); location.reload(); }}>Reload</Button>
+	</FloatingBar>
+{/snippet}
+
+{#snippet settings()}
+	<Settings {update} running={runningVersion} {device} projectId={focused?.id} reloadNotice={showReload ? reloadNotice : undefined} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
+{/snippet}
+
 {#snippet attention()}
 	<SchemeToggle />
 	{@render automationsButton()}
-	<Settings {update} running={runningVersion} {device} projectId={focused?.id} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
+	{@render settings()}
 	{@render drawerButton()}
 {/snippet}
 
@@ -2211,7 +2224,7 @@
 		{#if panel === 'projects' || pull > 0 || warm()}
 			<div class="sheet-header">
 				<h2>Projects{#if hostName()}{' '}<span class="host">{hostName()}</span>{/if}</h2>
-				<Settings {update} running={runningVersion} {device} projectId={focused?.id} onstageterminal={(id) => { closePanel(); void drawer?.show(id); }} />
+				{@render settings()}
 				{@render automationsButton()}
 				{@render drawerButton()}
 			</div>
@@ -2367,11 +2380,8 @@
 	<FloatingBar edge="top" tone="waiting" passive role="status"><span class="reconnecting"><WifiSlash /> Reconnecting…</span></FloatingBar>
 {:else if movedTo}
 	<FloatingBar edge="top" role="status" passive><span class="destination">Chat moved to {movedTo.label}</span></FloatingBar>
-{:else if updateAvailable}
-	<FloatingBar edge="top" tone="waiting" role="status">
-		<span>{dirty ? 'Save your edits to reload the update.' : 'Stampede updated.'}</span>
-		<Button disabled={dirty} onclick={async () => { await putLayout(deviceLayout); location.reload(); }}>Reload</Button>
-	</FloatingBar>
+{:else if showReload && !settingsState.open && !(phone && (panel || drawerOpen))}
+	{@render reloadNotice()}
 {:else if cloudRecovery.current && !cloudRecovery.current.acknowledged && !(phone && (panel || drawerOpen))}
 	<FloatingBar edge="top" tone="waiting" role="status" aria-label="Former Cloud Hosts" belowDialogs>
 		<span>Former Cloud Hosts may still hold work or bill you.</span>

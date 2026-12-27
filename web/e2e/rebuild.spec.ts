@@ -1,6 +1,6 @@
 import { expect, test } from './fixtures.ts';
 import { writeFileSync } from 'node:fs';
-import { openProject, showSidebar } from './shell.ts';
+import { openProject, openSettings, showSidebar } from './shell.ts';
 
 test('a new server build offers a reload without discarding dirty edits', async ({ page }) => {
 	let updated = false;
@@ -38,8 +38,10 @@ test('a new server build offers a reload without discarding dirty edits', async 
 	await expect(editor).toContainText('with edits');
 	await page.keyboard.press('ControlOrMeta+s');
 	await expect(update.getByRole('button', { name: 'Reload', exact: true })).toBeEnabled();
+	const settings = await openSettings(page, 'General');
 	updated = false;
-	await update.getByRole('button', { name: 'Reload', exact: true }).click();
+	await settings.getByRole('button', { name: 'Reload', exact: true }).click();
+	await expect(settings).toBeHidden();
 	await expect(page.getByRole('status').filter({ hasText: 'Stampede updated.' })).toBeHidden();
 	await expect(editor).toContainText('with edits');
 });

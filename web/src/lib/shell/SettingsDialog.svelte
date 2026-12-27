@@ -38,7 +38,7 @@
 	import TextArea from '#lib/ui/TextArea.svelte';
 	import TextField from '#lib/ui/TextField.svelte';
 	import Toggle from '#lib/ui/Toggle.svelte';
-	import type { Component } from 'svelte';
+	import type { Component, Snippet } from 'svelte';
 	import BookmarkSimple from '~icons/ph/bookmark-simple';
 	import CaretLeft from '~icons/ph/caret-left';
 	import CaretRight from '~icons/ph/caret-right';
@@ -55,7 +55,7 @@
 	import SlidersHorizontal from '~icons/ph/sliders-horizontal';
 	import X from '~icons/ph/x';
 
-	let { open = $bindable(false), chosen = $bindable<Page | undefined>(undefined), update, running, device, projectId, onstageterminal }: { open?: boolean; chosen?: Page; update?: Update; running?: { version: string; released: boolean; bundled?: boolean }; device?: Device; projectId?: string; onstageterminal?: (terminalId: string) => void } = $props();
+	let { open = $bindable(false), chosen = $bindable<Page | undefined>(undefined), update, running, device, projectId, reloadNotice, onstageterminal }: { open?: boolean; chosen?: Page; update?: Update; running?: { version: string; released: boolean; bundled?: boolean }; device?: Device; projectId?: string; reloadNotice?: Snippet; onstageterminal?: (terminalId: string) => void } = $props();
 
 	syncPush();
 	const pushLabels = { off: 'Enable notifications', on: 'Disable notifications', blocked: 'Notifications blocked' };
@@ -786,6 +786,7 @@
 
 <Dialog bind:open full={phone} wide fit title="Settings" nav={phone ? undefined : sections} heading={page?.label} oncloseautofocus={dock}>
 	<div class="settings" class:phone>
+		{@render reloadNotice?.()}
 		{#if phone && !current}
 			<div class="sections">{@render sections()}</div>
 		{:else if current}
@@ -1605,9 +1606,14 @@
 		min-height: 0;
 	}
 
+	.settings:not(.phone) {
+		gap: var(--space-4);
+	}
+
 	.sections {
 		flex: 1;
 		padding: var(--space-2) var(--space-4);
+		overflow: auto;
 	}
 
 	.icon {

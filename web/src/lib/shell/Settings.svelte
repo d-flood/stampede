@@ -10,9 +10,10 @@
 	import { settingsState } from '#lib/shell/settings-state.svelte.ts';
 	import { toolkit } from '#lib/toolkit.svelte.ts';
 	import IconButton from '#lib/ui/IconButton.svelte';
+	import type { Snippet } from 'svelte';
 	import Gear from '~icons/ph/gear';
 
-	let { update, running, device, projectId, onstageterminal }: { update?: Update; running?: { version: string; released: boolean; bundled?: boolean }; device?: Device; projectId?: string; onstageterminal?: (terminalId: string) => void } = $props();
+	let { update, running, device, projectId, reloadNotice, onstageterminal }: { update?: Update; running?: { version: string; released: boolean; bundled?: boolean }; device?: Device; projectId?: string; reloadNotice?: Snippet; onstageterminal?: (terminalId: string) => void } = $props();
 
 	let mounted = $state(false);
 	$effect(() => {
@@ -34,7 +35,7 @@
 
 {#if mounted}
 	{#await loadSettingsDialog() then { default: SettingsDialog }}
-		<SettingsDialog bind:open={settingsState.open} bind:chosen={settingsState.chosen} {update} {running} {device} {projectId} {onstageterminal} />
+		<SettingsDialog bind:open={settingsState.open} bind:chosen={settingsState.chosen} {update} {running} {device} {projectId} {reloadNotice} {onstageterminal} />
 	{/await}
 {/if}
 
