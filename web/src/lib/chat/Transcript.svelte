@@ -20,6 +20,7 @@
 	import User from '#lib/chat/User.svelte';
 	import { loadedFrom } from '#lib/chat/pages.ts';
 	import Questions from '#lib/chat/Questions.svelte';
+	import SentAt from '#lib/chat/SentAt.svelte';
 	import Shell from '#lib/chat/Shell.svelte';
 	import type { Agent } from '#lib/config.svelte.ts';
 	import type { AnsweredQuestions, Chat, Choice, Item, ResetCredits, Setting, SettingChange, Subagent } from '#lib/device.svelte.ts';
@@ -370,6 +371,14 @@
 		return 'var(--space-4)';
 	}
 
+	/** The message under the pointer, or last tapped or focused, which shows when it was sent. */
+	let pointed = $state<number>();
+
+	function point(event: Event) {
+		const at = (event.target as Element).closest<HTMLElement>('[data-item]')?.dataset.item;
+		pointed = at === undefined ? undefined : Number(at);
+	}
+
 	function attachRoot(node: HTMLElement) {
 		const keep = (element: Element | null) => {
 			const turn = element?.closest('.turn');
@@ -378,13 +387,22 @@
 		};
 		const offClick = on(node, 'click', (event) => {
 			copyFromClick(event);
+			point(event);
 			keep((event.target as Element).closest('[aria-expanded], summary'));
 		});
 		const offInput = on(node, 'input', (event) => keep(event.target as Element));
+		// Browsers can report a mouse hovering where a phone was last tapped.
+		const hovers = matchMedia('(hover: hover)');
+		const offOver = on(node, 'pointerover', (event) => { if (hovers.matches && event.pointerType !== 'touch') point(event); });
+		const offLeave = on(node, 'pointerleave', (event) => { if (event.pointerType !== 'touch') pointed = undefined; });
+		const offFocus = on(node, 'focusin', point);
 		const offObserver = setupObserver(node);
 		return () => {
 			offClick();
 			offInput();
+			offOver();
+			offLeave();
+			offFocus();
 			offObserver?.();
 		};
 	}
@@ -393,9 +411,10 @@
 {#snippet entry(item: Entry)}
 	{#if item.kind === 'user'}
 		{@const prompt = prompts.get(item)!}
-		<User {item} {continued} first={prompt.number === 1} index={prompt.index} number={prompt.number} {onrewind} onrestore={restorable?.has(prompt.index) ? onrestore : undefined} {onfork} />
+		<User {item} {continued} first={prompt.number === 1} index={prompt.index} number={prompt.number} at={pointed === prompt.index ? item.at : undefined} {onrewind} onrestore={restorable?.has(prompt.index) ? onrestore : undefined} {onfork} />
 	{:else if item.kind === 'text'}
 		<Text {item} {active} />
+		{#if item.at && item.phase === 'final' && pointed === positions.get(item)}<div class="sent"><SentAt at={item.at} /></div>{/if}
 	{:else if item.kind === 'html'}
 		{@const at = positions.get(item)}
 		<Html {item} onerror={onrendererror && at !== undefined ? (message) => onrendererror?.(at, message) : undefined} />
@@ -498,6 +517,18 @@
 		display: flex;
 		flex-direction: column;
 		min-width: 0;
+	}
+
+	.block:has(> .sent) {
+		position: relative;
+	}
+
+	.sent {
+		position: absolute;
+		top: 100%;
+		left: 0;
+		display: flex;
+		white-space: nowrap;
 	}
 
 	.shell-user {

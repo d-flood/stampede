@@ -152,7 +152,7 @@ pub fn item(result: &Value, data_dir: Option<&Path>) -> Option<Item> {
             model: None, effort: None, started_at: 0, outcome: serde_json::from_value(value["outcome"].clone()).ok(),
             report: value["report"].as_str().map(str::to_owned), messages: Vec::new(), totals: Totals { duration_ms: 0, tools: 0, tokens: None },
         }))?;
-    let items = report.report.iter().map(|text| Item::Text { text: text.clone(), streaming: false, phase: Phase::Final }).collect();
+    let items = report.report.iter().map(|text| Item::Text { text: text.clone(), streaming: false, phase: Phase::Final, at: None }).collect();
     Some(report.item(Status::Done, None, items))
 }
 
@@ -176,7 +176,7 @@ impl Replay {
                 None => report.id == report.conversation() && input["rig"] == report.rig,
             }
             && !items.iter().any(|item| matches!(item, Item::Subagent { id, .. } if id == &report.id)))?;
-        let items = report.report.iter().map(|text| Item::Text { text: text.clone(), streaming: false, phase: Phase::Final }).collect();
+        let items = report.report.iter().map(|text| Item::Text { text: text.clone(), streaming: false, phase: Phase::Final, at: None }).collect();
         Some(report.item(Status::Done, None, items))
     }
 }
@@ -443,7 +443,7 @@ pub(super) fn concluded(items: &[Item]) -> (Outcome, String) {
     let noticed = |wanted: &[Notice]| items.iter().any(|item| matches!(item, Item::Notice { notice, .. } if wanted.contains(notice)));
     let outcome = if noticed(&[Notice::Interrupted]) { Outcome::Stopped } else if noticed(&[Notice::Error, Notice::Limit]) { Outcome::Failed } else { Outcome::Completed };
     let text = items.iter().filter_map(|item| match item {
-        Item::Text { text, streaming: false, phase: Phase::Final } => Some(text.as_str()),
+        Item::Text { text, streaming: false, phase: Phase::Final, .. } => Some(text.as_str()),
         Item::Notice { notice: Notice::Error | Notice::Limit | Notice::Interrupted, text } => Some(text.as_str()), _ => None,
     }).collect::<Vec<_>>().join("\n\n");
     (outcome, text)
@@ -854,7 +854,7 @@ mod tests {
             assert_eq!(reply["truncated"], true);
             assert_eq!(reply["report"], prefix);
             assert_eq!(fs::read_to_string(reply["report_path"].as_str().unwrap()).unwrap(), report.report.as_deref().unwrap());
-            let expected = report.item(Status::Done, None, vec![Item::Text { text: report.report.clone().unwrap(), streaming: false, phase: Phase::Final }]);
+            let expected = report.item(Status::Done, None, vec![Item::Text { text: report.report.clone().unwrap(), streaming: false, phase: Phase::Final, at: None }]);
             assert_eq!(item(&json!({ "content": serde_json::to_string(&report).unwrap() }), None), Some(expected.clone()));
             for encoded in [result.clone(), json!({ "content": result["content"] }), json!({ "content": [{ "type": "text", "text": serde_json::to_string(&report).unwrap() }] })] {
                 assert_eq!(item(&encoded, Some(data.path())), Some(expected.clone()));

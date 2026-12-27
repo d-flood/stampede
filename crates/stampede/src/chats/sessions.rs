@@ -29,7 +29,9 @@ pub use evidence::{Admitted, Known, Past, Place};
 use platform::fingerprint;
 
 const VERSION: i32 = 3;
-const SNAPSHOT_VERSION: i32 = 1;
+const SNAPSHOT_VERSION: i32 = 2;
+/// Archived Sessions can no longer be read again, so their older snapshots must stay readable.
+const READABLE_SNAPSHOTS: std::ops::RangeInclusive<i32> = 1..=SNAPSHOT_VERSION;
 const ARCHIVE_VERSION: i32 = 5;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1182,7 +1184,7 @@ fn stored_with_meta(dir: &Path, key: &SessionKey, decode_stale: bool) -> io::Res
     let archive = read_connection(&dir.join("archive.sqlite"))?;
     let Some((id, directory, project, title, ended, _, version, items, _)) = session(&archive, true)? else { return Ok(None) };
     let ended = ended.and_then(|ended| serde_json::from_value(serde_json::Value::String(ended)).ok());
-    let (items, positions) = match decode(items).filter(|_| version == Some(SNAPSHOT_VERSION)) {
+    let (items, positions) = match decode(items).filter(|_| version.is_some_and(|version| READABLE_SNAPSHOTS.contains(&version))) {
         Some(items) => (items, None),
         None => {
             let mut query = archive.prepare("SELECT item, role, text FROM messages WHERE session=? ORDER BY item").map_err(io::Error::other)?;
@@ -1190,9 +1192,9 @@ fn stored_with_meta(dir: &Path, key: &SessionKey, decode_stale: bool) -> io::Res
             let rows = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)?;
             let positions = rows.iter().map(|(item, ..)| *item).collect();
             let items = rows.into_iter().map(|(_, role, text)| if role == "user" {
-                Item::User { text, images: 0, image_urls: Vec::new(), template: None, rewind_from: None }
+                Item::User { text, images: 0, image_urls: Vec::new(), template: None, rewind_from: None, at: None }
             } else {
-                Item::Text { text, streaming: false, phase: super::Phase::Final }
+                Item::Text { text, streaming: false, phase: super::Phase::Final, at: None }
             }).collect();
             (items, Some(positions))
         }

@@ -1073,7 +1073,7 @@ impl Transcript {
         self.finish_thinking();
         self.last_input = Some((text.to_owned(), images.to_vec()));
         let image_urls = images.iter().map(|image| format!("data:{};base64,{}", image.media_type, image.data)).collect();
-        self.push(Item::User { text: text.to_owned(), images: images.len(), image_urls, template: None, rewind_from: None })
+        self.push(Item::User { text: text.to_owned(), images: images.len(), image_urls, template: None, rewind_from: None, at: None })
     }
 
     fn push(&mut self, item: Item) -> usize {
@@ -1177,7 +1177,7 @@ impl Transcript {
                 })).collect();
                 self.last_input = Some((text.clone(), images.clone()));
                 let image_urls = images.iter().map(|image| format!("data:{};base64,{}", image.media_type, image.data)).collect();
-                let item = Item::User { text, images: images.len(), image_urls, template: None, rewind_from: None };
+                let item = Item::User { text, images: images.len(), image_urls, template: None, rewind_from: None, at: super::epoch_ms(&event.timestamp) };
                 let index = if let Some(index) = data["messageId"].as_str().and_then(|id| self.provisional_users.remove(id)) {
                     if self.items[index] != item {
                         self.items[index] = item;
@@ -1196,11 +1196,11 @@ impl Transcript {
                 let text = data[if complete { "content" } else { "deltaContent" }].as_str().unwrap_or_default();
                 if text.is_empty() { return; }
                 let index = if let Some(index) = self.messages.get(&id) { *index } else {
-                    let index = self.push(Item::Text { text: String::new(), streaming: !history, phase: Phase::Commentary });
+                    let index = self.push(Item::Text { text: String::new(), streaming: !history, phase: Phase::Commentary, at: None });
                     self.messages.insert(id, index); index
                 };
-                if let Item::Text { text: content, streaming, .. } = &mut self.items[index] {
-                    if complete { *content = text.to_owned(); } else { content.push_str(text); }
+                if let Item::Text { text: content, streaming, at, .. } = &mut self.items[index] {
+                    if complete { *content = text.to_owned(); *at = super::epoch_ms(&event.timestamp); } else { content.push_str(text); }
                     *streaming = !complete && !history;
                 }
                 self.changed(index);

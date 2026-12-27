@@ -1467,7 +1467,7 @@ impl Transcript {
     fn user(&mut self, text: &str, images: &[Image], history: bool) -> usize {
         if history { self.conclude(); }
         let image_urls = images.iter().map(|image| format!("data:{};base64,{}", image.media_type, image.data)).collect();
-        self.push(Item::User { text: text.to_owned(), images: images.len(), image_urls, template: None, rewind_from: None })
+        self.push(Item::User { text: text.to_owned(), images: images.len(), image_urls, template: None, rewind_from: None, at: None })
     }
 
     fn update(&mut self, update: &Value, history: bool, session: Option<&str>) {
@@ -1509,7 +1509,7 @@ impl Transcript {
             (Chunk::User, _) => return self.user_chunk(content, open, history),
             (_, _) if content["type"] != "text" || text.is_empty() => return,
             (_, Some(index)) => index,
-            (Chunk::Text, None) => self.push(Item::Text { text: String::new(), streaming: !history, phase: Phase::Commentary }),
+            (Chunk::Text, None) => self.push(Item::Text { text: String::new(), streaming: !history, phase: Phase::Commentary, at: None }),
             (Chunk::Thought, None) => {
                 self.thinking = (!history).then(Instant::now);
                 self.push(Item::Thinking { elided: false, seconds: 0, text: Some(String::new()) })
@@ -1875,7 +1875,7 @@ mod tests {
         assert_eq!(live.transcript.status, Status::Working);
         assert!(live.settle.is_some());
         live.handle(session_update(json!({ "sessionUpdate": "tool_call", "toolCallId": "1", "status": "in_progress", "kind": "execute", "title": "git diff" })), false).await;
-        assert!(matches!(&live.transcript.items[0], Item::Text { text, streaming: false, phase: Phase::Commentary } if text == "Checking diff."));
+        assert!(matches!(&live.transcript.items[0], Item::Text { text, streaming: false, phase: Phase::Commentary, .. } if text == "Checking diff."));
         assert!(live.settle.is_none());
 
         live.handle(session_update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "1", "status": "completed", "rawOutput": { "output": "" } })), false).await;
@@ -1898,7 +1898,7 @@ mod tests {
         timeout(Duration::from_secs(2), async {
             loop {
                 match received.recv().await.expect("Agent stopped before settling the turn") {
-                    Event::Item(3, Item::Text { text, streaming: false, phase: Phase::Final }) if text == "All clean." => finalized = true,
+                    Event::Item(3, Item::Text { text, streaming: false, phase: Phase::Final, .. }) if text == "All clean." => finalized = true,
                     Event::Status(Status::Done) => break,
                     _ => {}
                 }
@@ -2017,7 +2017,7 @@ for line in sys.stdin:
             let mut saw_reply = false;
             loop {
                 match events.recv().await.expect("Agent stopped before completing the prompt") {
-                    Event::Item(_, Item::Text { text, streaming: false, phase: Phase::Final }) if text == "Ready." => saw_reply = true,
+                    Event::Item(_, Item::Text { text, streaming: false, phase: Phase::Final, .. }) if text == "Ready." => saw_reply = true,
                     Event::Status(Status::Done) => break,
                     _ => {}
                 }

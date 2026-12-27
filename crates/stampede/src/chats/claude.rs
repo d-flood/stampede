@@ -430,7 +430,7 @@ fn drive(mut frames: Frames, mut writer: OwnedWriteHalf, mut transcript: Transcr
                     Some(Command::Retry) => {
                         if let Some(content) = transcript.last_input.clone() {
                             let message = json!({ "type": "user", "message": { "role": "user", "content": content },
-                                "parent_tool_use_id": null, "uuid": Uuid::new_v4().to_string() });
+                                "parent_tool_use_id": null, "uuid": Uuid::new_v4().to_string(), "timestamp": format!("{:.3}", jiff::Timestamp::now()) });
                             transcript.sent(&message);
                             if writer.write_all(&protocol::encode(&Message::Forget)).await.is_err()
                                 || writer.write_all(&input(&message)).await.is_err() { break; }
@@ -702,6 +702,7 @@ async fn send(writer: &mut OwnedWriteHalf, transcript: &mut Transcript, text: &s
         "message": { "role": "user", "content": text },
         "parent_tool_use_id": null,
         "uuid": Uuid::new_v4().to_string(),
+        "timestamp": format!("{:.3}", jiff::Timestamp::now()),
     });
     if !images.is_empty() {
         let mut content = vec![json!({ "type": "text", "text": text })];
@@ -1456,7 +1457,9 @@ struct Transcript {
     message: Option<String>,
     streamed_text: bool,
     phase: Phase,
-    said: Vec<(usize, String)>,
+    said: Vec<(usize, String, Option<u64>)>,
+    /// When Claude recorded the latest block of the message being streamed.
+    said_at: Option<u64>,
     tools: Option<(usize, Vec<ToolCall>)>,
     activity: super::Activity,
     commands: HashMap<String, (usize, String, String, u64, bool)>,
@@ -1703,6 +1706,7 @@ impl Transcript {
             streamed_text: false,
             phase: Phase::Final,
             said: Vec::new(),
+            said_at: None,
             tools: None,
             activity: super::Activity::default(),
             commands: HashMap::new(),
@@ -2075,7 +2079,7 @@ impl Transcript {
             let (parts, typed) = shell::parse(&text);
             if self.replaying { self.shells(parts); }
             self.checkpoint(message);
-            self.push(Item::User { text: typed.to_owned(), images, image_urls: image_urls(content), template: None, rewind_from: None });
+            self.push(Item::User { text: typed.to_owned(), images, image_urls: image_urls(content), template: None, rewind_from: None, at: recorded_at(message) });
             if message.get("priority").is_some()
                 && let Some(uuid) = message["uuid"].as_str()
             {
@@ -2249,7 +2253,7 @@ impl Transcript {
                         if content.trim_start().starts_with('<') {
                             return false;
                         }
-                        self.push(Item::User { text: content.into_owned(), images: 0, image_urls: Vec::new(), template: None, rewind_from: None });
+                        self.push(Item::User { text: content.into_owned(), images: 0, image_urls: Vec::new(), template: None, rewind_from: None, at: parsed.timestamp.as_deref().and_then(super::epoch_ms) });
                         self.compact();
                         true
                     }
@@ -2323,19 +2327,20 @@ impl Transcript {
                 }
                 self.compact();
                 self.begin_id(message.id.as_deref());
+                let at = parsed.timestamp.as_deref().and_then(super::epoch_ms);
                 for block in blocks {
                     match block.kind.as_ref() {
                         "text" => {
                             let text = block.text.map(Cow::into_owned).unwrap_or_default();
-                            let index = self.push(Item::Text { text: text.clone(), streaming: false, phase: self.phase });
-                            self.said.push((index, text));
+                            let index = self.push(Item::Text { text: text.clone(), streaming: false, phase: self.phase, at });
+                            self.said.push((index, text, at));
                         }
                         "tool_use" => {
                             let id = block.id.unwrap();
                             let name = block.name.unwrap();
                             self.phase = Phase::Commentary;
-                            for (index, text) in self.said.drain(..) {
-                                let _ = self.events.send(Event::Item(index, Item::Text { text, streaming: false, phase: Phase::Commentary }));
+                            for (index, text, at) in self.said.drain(..) {
+                                let _ = self.events.send(Event::Item(index, Item::Text { text, streaming: false, phase: Phase::Commentary, at }));
                             }
                             let input = block.input.as_ref();
                             match name.as_ref() {
@@ -2404,7 +2409,7 @@ impl Transcript {
                             self.last_input = Some(entry["message"]["content"].clone());
                             self.checkpoint(entry);
                         }
-                        self.push(Item::User { text, images: 0, image_urls: Vec::new(), template: None, rewind_from: None });
+                        self.push(Item::User { text, images: 0, image_urls: Vec::new(), template: None, rewind_from: None, at: recorded_at(entry) });
                         self.compact();
                     }
                 }
@@ -2420,7 +2425,7 @@ impl Transcript {
                             self.last_input = Some(entry["message"]["content"].clone());
                             self.checkpoint(entry);
                         }
-                        self.push(Item::User { text, images, image_urls: image_urls(&entry["message"]["content"]), template: None, rewind_from: None });
+                        self.push(Item::User { text, images, image_urls: image_urls(&entry["message"]["content"]), template: None, rewind_from: None, at: recorded_at(entry) });
                     }
                     self.compact();
                     self.results(&entry["message"]["content"], &entry["toolUseResult"]);
@@ -2428,7 +2433,7 @@ impl Transcript {
             },
             Some("attachment") if entry["attachment"]["type"] == "queued_command" && entry["renderedRole"] != "system" => {
                 if let Some(text) = entry["attachment"]["prompt"].as_str() {
-                    self.push(Item::User { text: text.to_owned(), images: 0, image_urls: Vec::new(), template: None, rewind_from: None });
+                    self.push(Item::User { text: text.to_owned(), images: 0, image_urls: Vec::new(), template: None, rewind_from: None, at: recorded_at(entry) });
                 }
             }
             Some("assistant") => {
@@ -2476,7 +2481,7 @@ impl Transcript {
         let text = output.as_str().and_then(|output| tagged(output, "local-command-stdout").or_else(|| tagged(output, "local-command-stderr")));
         let Some(text) = text.filter(|text| !text.is_empty()) else { return };
         if uuid.as_str().is_some_and(|uuid| !self.outputs.insert(uuid.to_owned())) { return; }
-        self.push(Item::Text { text: text.to_owned(), streaming: false, phase: Phase::Final });
+        self.push(Item::Text { text: text.to_owned(), streaming: false, phase: Phase::Final, at: None });
     }
 
     /// A forked skill makes no Agent call, and a typed one no tool call at all, so its task is the first sign of it.
@@ -3132,6 +3137,8 @@ impl Transcript {
         // A holder can replay a message start and final assistant block without its deltas.
         let missing_text = self.replaying && !self.streamed_text && self.message.as_deref().is_some_and(|id| message["message"]["id"] == id);
         self.begin(&message["message"]);
+        let at = recorded_at(message);
+        self.said_at = at;
         let blocks = message["message"]["content"].as_array().into_iter().flatten();
         if let Some(error) = message["error"].as_str() {
             self.error_reported |= streamed;
@@ -3144,8 +3151,8 @@ impl Transcript {
             match block["type"].as_str() {
                 Some("text") if !streamed || missing_text => {
                     let text = block["text"].as_str().unwrap_or_default().to_owned();
-                    let index = self.push(Item::Text { text: text.clone(), streaming: false, phase: self.phase });
-                    self.said.push((index, text));
+                    let index = self.push(Item::Text { text: text.clone(), streaming: false, phase: self.phase, at });
+                    self.said.push((index, text, at));
                 }
                 Some("thinking") => {
                     let streamed = self.thinking.pop_first().map(|(_, item)| item);
@@ -3161,8 +3168,8 @@ impl Transcript {
                 Some("tool_use") => {
                     if !presents(block["name"].as_str().unwrap_or_default()) {
                         self.phase = Phase::Commentary;
-                        for (index, text) in self.said.drain(..) {
-                            let _ = self.events.send(Event::Item(index, Item::Text { text, streaming: false, phase: Phase::Commentary }));
+                        for (index, text, at) in self.said.drain(..) {
+                            let _ = self.events.send(Event::Item(index, Item::Text { text, streaming: false, phase: Phase::Commentary, at }));
                         }
                     }
                     self.tool(block, &message["timestamp"]);
@@ -3183,6 +3190,7 @@ impl Transcript {
             self.streamed_text = false;
             self.phase = Phase::Final;
             self.said.clear();
+            self.said_at = None;
             self.thinking.clear();
         }
     }
@@ -3261,7 +3269,7 @@ impl Transcript {
                 self.report_todos();
             }
             "SubagentHandback" => {
-                self.push(Item::Text { text: text("message"), streaming: false, phase: Phase::Final });
+                self.push(Item::Text { text: text("message"), streaming: false, phase: Phase::Final, at: timestamp.as_str().and_then(super::epoch_ms) });
             }
             "TaskCreate" => {
                 self.creating.insert(id.to_owned());
@@ -3488,25 +3496,29 @@ impl Transcript {
             Some("content_block_start") if event["content_block"]["type"] == "text" => {
                 self.streamed_text = true;
                 let text = event["content_block"]["text"].as_str().unwrap_or_default().to_owned();
-                let index = self.push(Item::Text { text: text.clone(), streaming: true, phase: self.phase });
+                let index = self.push(Item::Text { text: text.clone(), streaming: true, phase: self.phase, at: None });
                 self.streaming.insert(block, (index, text));
             }
             Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
                 if let Some((index, text)) = self.streaming.get_mut(&block) {
                     text.push_str(event["delta"]["text"].as_str().unwrap_or_default());
-                    let item = Item::Text { text: text.clone(), streaming: true, phase: self.phase };
+                    let item = Item::Text { text: text.clone(), streaming: true, phase: self.phase, at: None };
                     let _ = self.events.send(Event::Item(*index, item));
                 }
             }
             Some("content_block_stop") => {
                 if let Some((index, text)) = self.streaming.remove(&block) {
-                    let _ = self.events.send(Event::Item(index, Item::Text { text: text.clone(), streaming: false, phase: self.phase }));
-                    self.said.push((index, text));
+                    let _ = self.events.send(Event::Item(index, Item::Text { text: text.clone(), streaming: false, phase: self.phase, at: self.said_at }));
+                    self.said.push((index, text, self.said_at));
                 }
             }
             _ => {}
         }
     }
+}
+
+fn recorded_at(message: &Value) -> Option<u64> {
+    message["timestamp"].as_str().and_then(super::epoch_ms)
 }
 
 fn presents(name: &str) -> bool {
@@ -3989,7 +4001,7 @@ mod subagent_tests {
             json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "id": "model", "content": [{ "type": "text", "text": "Not streamed" }] } }),
         ] { transcript.read(&message); }
         apply(&mut received, &mut items);
-        let texts: Vec<_> = items.values().filter_map(|item| match item { Item::Text { text, phase: Phase::Final, streaming: false } => Some(text.as_str()), _ => None }).collect();
+        let texts: Vec<_> = items.values().filter_map(|item| match item { Item::Text { text, phase: Phase::Final, streaming: false, .. } => Some(text.as_str()), _ => None }).collect();
         assert_eq!(texts, ["## Usage", "Bad arguments"], "{items:?}");
         assert_eq!(items.values().filter(|item| matches!(item, Item::Text { .. })).count(), 2);
 
@@ -4655,8 +4667,8 @@ mod phase_tests {
     use super::*;
 
     #[test]
-    fn text_turns_to_commentary_once_its_message_calls_a_working_tool_live_and_from_history() {
-        let entry = |id: &str, block: Value| json!({ "type": "assistant", "message": { "id": id, "content": [block] } });
+    fn text_keeps_its_time_and_turns_to_commentary_once_its_message_calls_a_working_tool_live_and_from_history() {
+        let entry = |id: &str, block: Value| json!({ "type": "assistant", "timestamp": "2026-11-05T14:00:00.250Z", "message": { "id": id, "content": [block] } });
         let text = |text: &str| json!({ "type": "text", "text": text });
         let tool = json!({ "type": "tool_use", "id": "read", "name": "Read", "input": { "file_path": "/project/notes.txt" } });
         let ask = json!({ "type": "tool_use", "id": "ask", "name": super::super::questions::CLAUDE_TOOL, "input": { "questions": [] } });
@@ -4684,7 +4696,8 @@ mod phase_tests {
                     transcript.read(&json!({ "type": "stream_event", "event": started(id) }));
                     transcript.read(&entry(id, text(words)));
                 } else {
-                    for message in streamed(id, words) { transcript.read(&message); }
+                    let [start, block, delta, stop] = streamed(id, words);
+                    for message in [start, block, delta, entry(id, text(words)), stop] { transcript.read(&message); }
                 }
                 if let Some(call) = call { transcript.read(&entry(id, call.clone())); }
             }
@@ -4695,10 +4708,10 @@ mod phase_tests {
                 }
             }
             let texts: Vec<_> = items.into_values().filter_map(|item| match item {
-                Item::Text { text, phase, .. } => Some((text, phase)),
+                Item::Text { text, phase, at, .. } => Some((text, phase, at)),
                 _ => None,
             }).collect();
-            let expected = [("Reading.", Phase::Commentary), ("Pick one.", Phase::Final), ("Done.", Phase::Final)].map(|(text, phase)| (text.to_owned(), phase));
+            let expected = [("Reading.", Phase::Commentary), ("Pick one.", Phase::Final), ("Done.", Phase::Final)].map(|(text, phase)| (text.to_owned(), phase, Some(1_793_887_200_250)));
             assert_eq!(texts, expected, "recorded: {recorded}, replaying: {replaying}");
         }
     }

@@ -81,8 +81,17 @@ pub enum Item {
         template: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rewind_from: Option<usize>,
+        /// When the Agent recorded it, in epoch milliseconds, where its records say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
     },
-    Text { text: String, streaming: bool, phase: Phase },
+    Text {
+        text: String,
+        streaming: bool,
+        phase: Phase,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+    },
     Thinking {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         elided: bool,
@@ -590,7 +599,7 @@ impl Subagent {
 
 fn appended(existing: &Item, item: &Item) -> Option<String> {
     let (before, after) = match (existing, item) {
-        (Item::Text { text: before, streaming: true, phase }, Item::Text { text: after, streaming: true, phase: same }) if phase == same => (before, after),
+        (Item::Text { text: before, streaming: true, phase, .. }, Item::Text { text: after, streaming: true, phase: same, .. }) if phase == same => (before, after),
         (Item::Command { command, status, output: before, started_at, elided: false, .. }, Item::Command { command: same, status: unchanged, output: after, started_at: same_start, elided: false, .. })
             if command == same && status == unchanged && started_at == same_start => (before, after),
         (Item::Shell { command, status, output: before, pending, started_at, elided: false, .. }, Item::Shell { command: same, status: unchanged, output: after, pending: still, started_at: same_start, elided: false, .. })
@@ -1706,7 +1715,7 @@ impl Transcript {
                     } else { "Usage limit reached".to_owned() };
                     return (text(&message), false);
                 }
-                Item::Text { text: message, phase: Phase::Final, streaming: false } if !plain_line(message).is_empty() => return (text(message), false),
+                Item::Text { text: message, phase: Phase::Final, streaming: false, .. } if !plain_line(message).is_empty() => return (text(message), false),
                 _ => (),
             }
         }
@@ -3082,7 +3091,7 @@ impl Chats {
                         chat.create_epic = None;
                         let items = &transcript.items[after..];
                         let failed = items.iter().any(|item| matches!(item, Item::Notice { notice: Notice::Error | Notice::Interrupted | Notice::Limit, .. }));
-                        let finished = items.iter().any(|item| matches!(item, Item::Text { text, streaming: false, phase: Phase::Final } if !text.trim().is_empty()));
+                        let finished = items.iter().any(|item| matches!(item, Item::Text { text, streaming: false, phase: Phase::Final, .. } if !text.trim().is_empty()));
                         let advance = finished && !failed && !chat.closing && chat.location_error.is_none();
                         self.save(&entry, chat);
                         if advance {

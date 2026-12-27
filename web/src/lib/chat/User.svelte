@@ -1,4 +1,5 @@
 <script lang="ts">
+	import SentAt from '#lib/chat/SentAt.svelte';
 	import Text from '#lib/chat/Text.svelte';
 	import type { Item } from '#lib/device.svelte.ts';
 	import ArrowCounterClockwise from '~icons/ph/arrow-counter-clockwise';
@@ -11,7 +12,7 @@
 	import Menu from '#lib/ui/Menu.svelte';
 	import MediaViewer, { viewInApp } from '#lib/chat/MediaViewer.svelte';
 
-	let { item, continued, first, index, number, onrewind, onrestore, onfork }: { item: Extract<Item, { kind: 'user' }>; /** The title of the Session this Chat continues. */ continued?: string; first: boolean; index: number; number: number; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
+	let { item, continued, first, index, number, at, onrewind, onrestore, onfork }: { item: Extract<Item, { kind: 'user' }>; /** The title of the Session this Chat continues. */ continued?: string; first: boolean; index: number; number: number; /** When it was sent, while that shows. */ at?: number; onrewind?(index: number): void; onrestore?(index: number): void; onfork?(index: number): void } = $props();
 
 	const lines = $derived(item.text.split('\n'));
 	let viewing = $state(false);
@@ -37,54 +38,60 @@
 
 <section class="message" aria-label="User message {number}">
 	{#if item.text}
-		<div class="bubble">
-			{#if item.template === 'continued'}
-				{@const typed = item.text.slice('/continued'.length).trim()}
-				<div class="user continued">
-					<p class="origin"><ClockCounterClockwise aria-hidden="true" /><span>Continued from <span class="source">{continued || 'an earlier Session'}</span></span></p>
-					{#if typed}<Text item={markdown(typed)} />{/if}
-				</div>
-			{:else if item.template === 'directed' || item.template === 'summary'}
-				{@const [head, ...typed] = lines}
-				{@const detail = head.slice(item.template.length + 2)}
-				<div class="user continued">
-					<p class="origin"><LinkSimple aria-hidden="true" />{#if item.template === 'directed'}<span>From <span class="source">{detail}</span></span>{:else}<span>Asked once {detail === '1' ? 'its Linked Chat' : `all ${detail} Linked Chats`} settled</span>{/if}</p>
-					<Text item={markdown(typed.join('\n'))} />
-				</div>
-			{:else if lines.length > 12}
-				<details class="user">
-					<summary>
-						<span class="preview">{lines.filter((line) => line.trim()).slice(0, 3).join('\n')}</span>
-						<span class="label">{#if first}First prompt · {/if}<span class="expand">Show more</span><span class="collapse">Show less</span> · {lines.length} lines</span>
-						<Caret />
-					</summary>
-					<div class="body"><Text item={markdown(item.text)} /></div>
-				</details>
-			{:else if item.template}
-				<div class="user templated"><span class="template">/{item.template}</span>{' '}<Text item={markdown(item.text.slice(item.template.length + 1))} /></div>
-			{:else}
-				<div class="user"><Text item={markdown(item.text)} /></div>
-			{/if}
-			{@render more()}
+		<div class="row">
+			{#if at}<div class="sent"><SentAt {at} /></div>{/if}
+			<div class="bubble">
+				{#if item.template === 'continued'}
+					{@const typed = item.text.slice('/continued'.length).trim()}
+					<div class="user continued">
+						<p class="origin"><ClockCounterClockwise aria-hidden="true" /><span>Continued from <span class="source">{continued || 'an earlier Session'}</span></span></p>
+						{#if typed}<Text item={markdown(typed)} />{/if}
+					</div>
+				{:else if item.template === 'directed' || item.template === 'summary'}
+					{@const [head, ...typed] = lines}
+					{@const detail = head.slice(item.template.length + 2)}
+					<div class="user continued">
+						<p class="origin"><LinkSimple aria-hidden="true" />{#if item.template === 'directed'}<span>From <span class="source">{detail}</span></span>{:else}<span>Asked once {detail === '1' ? 'its Linked Chat' : `all ${detail} Linked Chats`} settled</span>{/if}</p>
+						<Text item={markdown(typed.join('\n'))} />
+					</div>
+				{:else if lines.length > 12}
+					<details class="user">
+						<summary>
+							<span class="preview">{lines.filter((line) => line.trim()).slice(0, 3).join('\n')}</span>
+							<span class="label">{#if first}First prompt · {/if}<span class="expand">Show more</span><span class="collapse">Show less</span> · {lines.length} lines</span>
+							<Caret />
+						</summary>
+						<div class="body"><Text item={markdown(item.text)} /></div>
+					</details>
+				{:else if item.template}
+					<div class="user templated"><span class="template">/{item.template}</span>{' '}<Text item={markdown(item.text.slice(item.template.length + 1))} /></div>
+				{:else}
+					<div class="user"><Text item={markdown(item.text)} /></div>
+				{/if}
+				{@render more()}
+			</div>
 		</div>
 	{/if}
 
 	{#if item.images}
-		<div class="images" aria-label="Attached images">
-			{#if !item.text}{@render more()}{/if}
-			<span class="label">{item.images} image{item.images === 1 ? '' : 's'}</span>
-			{#each item.imageUrls ?? [] as url, index}
-				{@const src = url}
-				<a href={src} target="_blank" rel="noreferrer" aria-label="Open attached image {index + 1}" onclick={(event) => { viewed = index; viewing = viewInApp(event); }}>
-					<img {src} alt="Attached image {index + 1}" loading="lazy" />
-				</a>
-			{/each}
-			{#if item.imageUrls?.[viewed]}
-				<MediaViewer bind:open={viewing} src={item.imageUrls[viewed]} title="Attached image {viewed + 1}" />
-			{/if}
-			{#each { length: item.images - (item.imageUrls?.length ?? 0) }}
-				<div class="unavailable"><ImageBroken aria-hidden="true" />Image unavailable</div>
-			{/each}
+		<div class="row">
+			{#if at && !item.text}<div class="sent"><SentAt {at} /></div>{/if}
+			<div class="images" aria-label="Attached images">
+				{#if !item.text}{@render more()}{/if}
+				<span class="label">{item.images} image{item.images === 1 ? '' : 's'}</span>
+				{#each item.imageUrls ?? [] as url, index}
+					{@const src = url}
+					<a href={src} target="_blank" rel="noreferrer" aria-label="Open attached image {index + 1}" onclick={(event) => { viewed = index; viewing = viewInApp(event); }}>
+						<img {src} alt="Attached image {index + 1}" loading="lazy" />
+					</a>
+				{/each}
+				{#if item.imageUrls?.[viewed]}
+					<MediaViewer bind:open={viewing} src={item.imageUrls[viewed]} title="Attached image {viewed + 1}" />
+				{/if}
+				{#each { length: item.images - (item.imageUrls?.length ?? 0) }}
+					<div class="unavailable"><ImageBroken aria-hidden="true" />Image unavailable</div>
+				{/each}
+			</div>
 		</div>
 	{/if}
 
@@ -92,7 +99,9 @@
 
 <style>
 	.message { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
-	.bubble { position: relative; align-self: flex-end; width: fit-content; max-width: 70%; }
+	.row { display: flex; align-items: flex-end; justify-content: flex-end; min-width: 0; }
+	.sent { flex: 1; min-width: 0; margin-right: calc(12px + var(--space-2)); text-align: right; }
+	.bubble { position: relative; flex: none; width: fit-content; max-width: 70%; }
 	@media (pointer: fine) {
 		.bubble { max-width: calc(100% * 5 / 6); }
 	}
@@ -217,7 +226,7 @@
 		display: flex;
 		flex-direction: column;
 		align-items: flex-end;
-		align-self: flex-end;
+		flex: none;
 		gap: var(--space-2);
 		max-width: 85%;
 	}

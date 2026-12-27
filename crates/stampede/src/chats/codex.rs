@@ -1153,8 +1153,10 @@ impl Connection {
     async fn history(&mut self, thread: &str, held: &mut Vec<Value>) -> io::Result<Vec<Value>> {
         let mut items: HashMap<String, Vec<Value>> = HashMap::new();
         for mut entry in self.pages("thread/items/list", json!({ "threadId": thread, "sortDirection": "asc" }), held).await? {
-            if let Some(turn) = entry["turnId"].as_str() {
-                items.entry(turn.to_owned()).or_default().push(entry["item"].take());
+            if let Some(turn) = entry["turnId"].as_str().map(str::to_owned) {
+                let mut item = entry["item"].take();
+                for time in ["startedAtMs", "completedAtMs"] { item[time] = entry[time].take(); }
+                items.entry(turn).or_default().push(item);
             }
         }
         // Listed after the items, so that every item's turn is among them.
@@ -1253,7 +1255,7 @@ struct Transcript {
     starting: Option<u64>,
     turn: Option<String>,
     streaming: HashMap<String, (usize, String, Phase)>,
-    said: Option<(usize, String)>,
+    said: Option<(usize, String, Option<u64>)>,
     thinking: HashMap<String, (usize, BTreeMap<u64, String>)>,
     tools: Option<(usize, Vec<ToolCall>)>,
     activity: super::Activity,
@@ -1556,13 +1558,13 @@ impl Transcript {
 
     fn presented(&mut self, call: &Value) {
         let said = self.said.take();
-        if let Some((index, text)) = said.filter(|_| super::presents(call["server"].as_str().unwrap_or_default(), call["tool"].as_str().unwrap_or_default())) {
-            let _ = self.events.send(Event::Item(index, Item::Text { text, streaming: false, phase: Phase::Final }));
+        if let Some((index, text, at)) = said.filter(|_| super::presents(call["server"].as_str().unwrap_or_default(), call["tool"].as_str().unwrap_or_default())) {
+            let _ = self.events.send(Event::Item(index, Item::Text { text, streaming: false, phase: Phase::Final, at }));
         }
     }
 
     fn stream(&mut self, id: &str, text: &str, phase: Phase) {
-        let index = self.push(Item::Text { text: text.to_owned(), streaming: true, phase });
+        let index = self.push(Item::Text { text: text.to_owned(), streaming: true, phase, at: None });
         self.streaming.insert(id.to_owned(), (index, text.to_owned(), phase));
     }
 
@@ -1598,10 +1600,10 @@ impl Transcript {
                 match item["type"].as_str() {
                     Some("userMessage") => {
                         self.last_input = Some(item["content"].clone());
-                        self.push_user(item);
+                        self.push_user(item, item["startedAtMs"].as_u64());
                     }
                     Some("fileChange") if item["status"] == "inProgress" => self.edited(item),
-                    _ => self.completed(item, 0),
+                    _ => self.completed(item, 0, item["completedAtMs"].as_u64()),
                 }
             }
         }
@@ -1628,7 +1630,7 @@ impl Transcript {
                 {
                     transcript.activity.start(id, label, &transcript.events);
                 }
-                transcript.completed(item, 0);
+                transcript.completed(item, 0, item["completedAtMs"].as_u64());
             }
         }
         transcript.turn = turns.last().filter(|turn| turn["status"] == "inProgress")
@@ -1664,15 +1666,15 @@ impl Transcript {
         let image_urls: Vec<String> = images.iter().map(|image| format!("data:{};base64,{}", image.media_type, image.data)).collect();
         input.extend(image_urls.iter().map(|url| json!({ "type": "image", "url": url })));
         self.last_input = Some(Value::Array(input));
-        let index = self.push(Item::User { text: text.to_owned(), images: images.len(), image_urls, template: None, rewind_from: None });
+        let index = self.push(Item::User { text: text.to_owned(), images: images.len(), image_urls, template: None, rewind_from: None, at: None });
         self.provisional_users.push_back(index);
     }
 
-    fn push_user(&mut self, input: &Value) {
+    fn push_user(&mut self, input: &Value, at: Option<u64>) {
         if let Some(index) = self.provisional_users.pop_front() {
             if let Some(turn) = &self.turn { self.checkpoints.insert(index, turn.clone()); }
             let boundary = self.checkpoints.iter().filter(|(_, turn)| Some(*turn) == self.turn.as_ref()).map(|(at, _)| *at).min();
-            let mut item = user(input);
+            let mut item = user(input, at);
             if let Item::User { rewind_from, .. } = &mut item {
                 *rewind_from = boundary.filter(|at| *at < index);
             }
@@ -1681,7 +1683,7 @@ impl Transcript {
         }
         self.checkpoint();
         let boundary = self.checkpoints.iter().filter(|(_, turn)| Some(*turn) == self.turn.as_ref()).map(|(index, _)| *index).min();
-        let mut item = user(input);
+        let mut item = user(input, at);
         if let Item::User { rewind_from, .. } = &mut item {
             *rewind_from = boundary.filter(|index| *index < self.len);
         }
@@ -1942,7 +1944,7 @@ impl Transcript {
                 self.turn = None;
                 // A message cut off by an interrupt or a steer never gets its item/completed.
                 for (_, (index, text, phase)) in self.streaming.drain() {
-                    let _ = self.events.send(Event::Item(index, Item::Text { text, streaming: false, phase }));
+                    let _ = self.events.send(Event::Item(index, Item::Text { text, streaming: false, phase, at: None }));
                 }
                 if params["turn"]["status"] == "failed" {
                     self.push(notice(&params["turn"]["error"]));
@@ -1956,7 +1958,7 @@ impl Transcript {
             }
             Some("item/started") if item["type"] == "userMessage" => {
                 self.last_input = Some(item["content"].clone());
-                self.push_user(item);
+                self.push_user(item, params["startedAtMs"].as_u64());
             }
             Some("item/started") if item["type"] == "agentMessage" => {
                 let (Some(id), Some(text)) = (item["id"].as_str(), item["text"].as_str()) else { return };
@@ -1968,7 +1970,7 @@ impl Transcript {
                 match self.streaming.get_mut(id) {
                     Some((index, text, phase)) => {
                         text.push_str(delta);
-                        let item = Item::Text { text: text.clone(), streaming: true, phase: *phase };
+                        let item = Item::Text { text: text.clone(), streaming: true, phase: *phase, at: None };
                         let _ = self.events.send(Event::Item(*index, item));
                     }
                     // A resume rejoins a streaming message without its item/started or its text so far.
@@ -2000,9 +2002,10 @@ impl Transcript {
                 }
             }
             Some("item/completed") => {
-                let at = params["completedAtMs"].as_u64().unwrap_or_default();
+                let completed = params["completedAtMs"].as_u64();
+                let at = completed.unwrap_or_default();
                 let since = std::mem::replace(&mut self.previous, at);
-                self.completed(item, if since == 0 { 0 } else { at.saturating_sub(since) });
+                self.completed(item, if since == 0 { 0 } else { at.saturating_sub(since) }, completed);
             }
             Some("account/rateLimits/updated") => {
                 let _ = self.events.send(Event::Usage(readings(&params["rateLimits"])));
@@ -2011,7 +2014,7 @@ impl Transcript {
         }
     }
 
-    fn completed(&mut self, item: &Value, elapsed: u64) {
+    fn completed(&mut self, item: &Value, elapsed: u64, at: Option<u64>) {
         if item["type"] == "fileChange" {
             self.edits.remove(item["id"].as_str().unwrap_or_default());
         }
@@ -2026,12 +2029,12 @@ impl Transcript {
                 }
                 let index = match item["id"].as_str().and_then(|id| self.streaming.remove(id)) {
                     Some((index, ..)) => {
-                        let _ = self.events.send(Event::Item(index, agent(item)));
+                        let _ = self.events.send(Event::Item(index, agent(item, at)));
                         index
                     }
-                    None => self.push(agent(item)),
+                    None => self.push(agent(item, at)),
                 };
-                self.said = (phase(item) == Phase::Commentary).then(|| (index, text("text")));
+                self.said = (phase(item) == Phase::Commentary).then(|| (index, text("text"), at));
             }
             Some("plan") => {
                 if self.settings.chosen.mode.as_deref() == Some("plan") {
@@ -2334,16 +2337,16 @@ fn notice(error: &Value) -> Item {
     Item::Notice { notice, text }
 }
 
-fn user(item: &Value) -> Item {
+fn user(item: &Value, at: Option<u64>) -> Item {
     let content = item["content"].as_array().into_iter().flatten();
     let images = content.clone().filter(|input| input["type"] == "image" || input["type"] == "localImage").count();
     let image_urls = content.clone().filter(|input| input["type"] == "image").filter_map(|input| input["url"].as_str().map(str::to_owned)).collect();
     let text: Vec<&str> = content.filter_map(|input| input["text"].as_str()).collect();
-    Item::User { text: text.join("\n"), images, image_urls, template: None, rewind_from: None }
+    Item::User { text: text.join("\n"), images, image_urls, template: None, rewind_from: None, at }
 }
 
-fn agent(item: &Value) -> Item {
-    Item::Text { text: item["text"].as_str().unwrap_or_default().to_owned(), streaming: false, phase: phase(item) }
+fn agent(item: &Value, at: Option<u64>) -> Item {
+    Item::Text { text: item["text"].as_str().unwrap_or_default().to_owned(), streaming: false, phase: phase(item), at }
 }
 
 fn phase(item: &Value) -> Phase {
@@ -2502,7 +2505,7 @@ mod tests {
         assert!(started_at.is_some_and(|start| start > 0));
         let mut finished = item;
         finished["status"] = json!("completed");
-        transcript.completed(&finished, 0);
+        transcript.completed(&finished, 0, None);
         while let Ok(event) = received.try_recv() {
             if let Event::Item(index, item) = event { items.insert(index, item); }
         }
@@ -2522,7 +2525,7 @@ mod tests {
         stopped["status"] = json!("failed");
         stopped["exitCode"] = json!(-1);
         stopped["aggregatedOutput"] = json!("command aborted by user");
-        transcript.completed(&stopped, 0);
+        transcript.completed(&stopped, 0, None);
         let mut items = BTreeMap::new();
         while let Ok(event) = received.try_recv() {
             if let Event::Item(index, item) = event { items.insert(index, item); }
@@ -2539,14 +2542,14 @@ mod tests {
         let expected = Item::Html { elided: false, title: "Flow".to_owned(), html: "<b>Start → Finish</b>".to_owned() };
         let item = json!({ "type": "mcpToolCall", "id": "snippet", "server": html::SERVER,
             "tool": html::TOOL, "arguments": arguments, "status": "completed", "result": { "content": [] } });
-        transcript.completed(&item, 0);
+        transcript.completed(&item, 0, None);
         assert!(matches!(received.try_recv().unwrap(), Event::Item(0, snippet) if snippet == expected));
         transcript.resumed(&[json!({ "id": "turn", "status": "completed", "items": [item] })]);
         assert!(matches!(received.try_recv().unwrap(), Event::Truncate(0)));
         assert!(matches!(received.try_recv().unwrap(), Event::Item(0, snippet) if snippet == expected));
         let mut failed = item.clone();
         failed["status"] = json!("failed");
-        transcript.completed(&failed, 0);
+        transcript.completed(&failed, 0, None);
         assert!(matches!(received.try_recv().unwrap(), Event::Item(1, Item::Tools { .. })));
     }
 
@@ -2560,14 +2563,14 @@ mod tests {
             let item = json!({ "type": "mcpToolCall", "id": "media", "server": html::SERVER,
                 "tool": crate::media::TOOL, "arguments": { "path": "/removed/recording.webm", "title": "Screen recording" },
                 "status": "completed", "result": result });
-            transcript.completed(&item, 0);
+            transcript.completed(&item, 0, None);
             assert!(matches!(received.try_recv().unwrap(), Event::Item(0, media) if media == expected));
             transcript.resumed(&[json!({ "id": "turn", "status": "completed", "items": [item] })]);
             assert!(matches!(received.try_recv().unwrap(), Event::Truncate(0)));
             assert!(matches!(received.try_recv().unwrap(), Event::Item(0, media) if media == expected));
             let mut failed = item.clone();
             failed["result"]["isError"] = json!(true);
-            transcript.completed(&failed, 0);
+            transcript.completed(&failed, 0, None);
             assert!(matches!(received.try_recv().unwrap(), Event::Item(1, Item::Tools { .. })));
         }
     }

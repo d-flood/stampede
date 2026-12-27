@@ -375,12 +375,29 @@ pub async fn control(socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>, me
 pub async fn next_control(socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>, kind: &str) -> Value {
     loop {
         if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
-            let message: Value = serde_json::from_str(&text).unwrap();
+            let message = untimed(&text);
             if message["type"] == kind {
                 return message;
             }
         }
     }
+}
+
+/// Reads a message without when each Chat message was sent, which differs on every run.
+fn untimed(text: &str) -> Value {
+    fn strip(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                if fields.get("kind").is_some_and(|kind| kind == "user" || kind == "text") { fields.remove("at"); }
+                fields.values_mut().for_each(strip);
+            }
+            Value::Array(values) => values.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut message = serde_json::from_str(text).unwrap();
+    strip(&mut message);
+    message
 }
 
 /// Waits until the open Project at `root` reports a change, which its watcher does only once it watches the whole tree.
@@ -401,7 +418,7 @@ pub async fn watching(socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>, r
 pub async fn next(socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>) -> Value {
     loop {
         if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
-            return serde_json::from_str(&text).unwrap();
+            return untimed(&text);
         }
     }
 }

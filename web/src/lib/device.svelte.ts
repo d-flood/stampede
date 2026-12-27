@@ -64,8 +64,8 @@ export type Subagent = {
 };
 
 export type Item =
-	| { kind: 'user'; text: string; images: number; imageUrls?: string[]; template?: string; rewindFrom?: number }
-	| { kind: 'text'; text: string; streaming: boolean; phase: 'commentary' | 'final' }
+	| { kind: 'user'; text: string; images: number; imageUrls?: string[]; template?: string; rewindFrom?: number; at?: number }
+	| { kind: 'text'; text: string; streaming: boolean; phase: 'commentary' | 'final'; at?: number }
 	| { kind: 'thinking'; seconds: number; text?: string; elided?: true }
 	| { kind: 'tools'; calls: ToolCall[] }
 	| { kind: 'html'; title: string; html: string; elided?: true }

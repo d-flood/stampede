@@ -23,7 +23,7 @@ fn parts(message: &Value, cwd: &Path, data_dir: &Path, open: &HashSet<usize>) ->
         Some("user") => vec![(0, vec![user(message)])],
         Some("assistant") => {
             let content = message["content"].as_array().into_iter().flatten();
-            let mut parts: Vec<_> = content.enumerate().map(|(index, part)| (index, part_items(part, cwd, data_dir, open.contains(&index)))).collect();
+            let mut parts: Vec<_> = content.enumerate().map(|(index, part)| (index, part_items(part, message["time"]["completed"].as_u64(), cwd, data_dir, open.contains(&index)))).collect();
             parts.extend(failure(&message["error"]).map(|item| (ERROR, vec![item])));
             parts
         }
@@ -50,7 +50,7 @@ fn prompt(message: &Value) -> (String, Vec<Image>) {
 fn user(message: &Value) -> Item {
     let (text, images) = prompt(message);
     let image_urls: Vec<String> = images.iter().map(|image| format!("data:{};base64,{}", image.media_type, image.data)).collect();
-    Item::User { text, images: image_urls.len(), image_urls, template: None, rewind_from: None }
+    Item::User { text, images: image_urls.len(), image_urls, template: None, rewind_from: None, at: message["time"]["created"].as_u64() }
 }
 
 /// A `!` command, from its `Session.Message.Shell` record or one rebuilt from its events.
@@ -87,10 +87,10 @@ fn presenting(part: &Value) -> bool {
     part["type"] == "tool" && part["name"].as_str().and_then(stampede).is_some_and(|tool| presents(html::SERVER, tool))
 }
 
-fn part_items(part: &Value, cwd: &Path, data_dir: &Path, streaming: bool) -> Vec<Item> {
+fn part_items(part: &Value, completed: Option<u64>, cwd: &Path, data_dir: &Path, streaming: bool) -> Vec<Item> {
     let text = part["text"].as_str().unwrap_or_default();
     match part["type"].as_str() {
-        Some("text") if !text.is_empty() => vec![Item::Text { text: text.to_owned(), streaming, phase: Phase::Commentary }],
+        Some("text") if !text.is_empty() => vec![Item::Text { text: text.to_owned(), streaming, phase: Phase::Commentary, at: part["time"]["completed"].as_u64().or(completed) }],
         Some("reasoning") if !text.is_empty() => {
             let time = &part["time"];
             let took = time["completed"].as_u64().zip(time["created"].as_u64()).map_or(0, |(end, start)| end.saturating_sub(start));
@@ -282,7 +282,7 @@ impl Transcript {
 
     pub(super) fn user(&mut self, text: &str, images: &[Image]) -> usize {
         let image_urls = images.iter().map(|image| format!("data:{};base64,{}", image.media_type, image.data)).collect();
-        self.push(Item::User { text: text.to_owned(), images: images.len(), image_urls, template: None, rewind_from: None })
+        self.push(Item::User { text: text.to_owned(), images: images.len(), image_urls, template: None, rewind_from: None, at: Some(super::super::now()) })
     }
 
     /// Drops the Item at `index` and every later one, as a rewind before it does.
@@ -359,7 +359,7 @@ impl Transcript {
             ERROR => failure(&info["error"]).into_iter().collect(),
             part => {
                 let streaming = self.open.get(message).is_some_and(|open| open.contains(&part));
-                info["content"].get(part).map(|content| part_items(content, &self.cwd, &self.data_dir, streaming)).unwrap_or_default()
+                info["content"].get(part).map(|content| part_items(content, info["time"]["completed"].as_u64(), &self.cwd, &self.data_dir, streaming)).unwrap_or_default()
             }
         };
         self.place(message, vec![(part, items)]);
