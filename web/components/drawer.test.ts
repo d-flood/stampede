@@ -182,8 +182,8 @@ test('removing a Thread carries out only the preview the user last saw', async (
 	const view = await render(Home, { showing: true, drawerOpen: false, onshow: vi.fn(), device: { send: vi.fn(), listen: () => () => {} } as unknown as Device, threadChats: [], status: () => 'done', chatView, onclosechat: vi.fn(), onrigs: vi.fn() });
 	const remove = async (thread: string) => {
 		await view.getByRole('tab', { name: thread }).click({ button: 'right' });
-		await expect.element(page.getByRole('menuitem', { name: thread === 'General' ? 'Default Rig…' : 'New Session…' })).toBeVisible();
-		if (thread === 'General') await expect.element(page.getByRole('menuitem', { name: 'New Session…' })).not.toBeInTheDocument();
+		await expect.element(page.getByRole('menuitem', { name: 'New Session…' })).toBeVisible();
+		if (thread === 'General') await expect.element(page.getByRole('menuitem', { name: 'Default Rig…' })).toBeVisible();
 		return page.getByRole('menuitem', { name: 'Remove Thread…' });
 	};
 	await expect.element(await remove('General')).not.toBeInTheDocument();
