@@ -434,6 +434,9 @@
 
 	function message(message: ServerMessage) {
 		switch (message.type) {
+			case 'chat.sent':
+				if (message.chatId === chat.id && active && !selected) jumpToLatest();
+				break;
 			case 'chat.items':
 				if (message.chatId === chat.id && opened.length) expand(opened, latestPage(message));
 				break;

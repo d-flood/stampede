@@ -4,12 +4,17 @@ import type { WebSocketRoute } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { closeProject, expectShown, newTab, openProject, openSettings, closeSheet, showTab } from './shell.ts';
 
-test('chat follows messages until scrolled up and resumes at the bottom', { tag: '@desktop' }, async ({ page }, { project, repeatEachIndex }) => {
+test('chat follows messages until scrolled up and resumes at the bottom or on send', async ({ page }, { project, repeatEachIndex }) => {
 	let route: WebSocketRoute;
 	let chatId: string;
 	const items: Item[] = [{ kind: 'text', text: 'Start\n\n' + 'A line of history.\n\n'.repeat(80), streaming: false, phase: 'commentary' }];
 	await page.routeWebSocket('**/ws', (socket) => {
 		const server = socket.connectToServer();
+		socket.onMessage((data) => {
+			const message: ClientMessage | undefined = typeof data === 'string' ? JSON.parse(data) : undefined;
+			if (message?.type !== 'chat.send') return server.send(data);
+			socket.send(JSON.stringify({ type: 'chat.item', chatId, index: 4, item: { kind: 'user', text: message.text, images: 0 } }));
+		});
 		server.onMessage((data) => {
 			if (typeof data !== 'string') return socket.send(data);
 			const message: ServerMessage = JSON.parse(data);
@@ -51,6 +56,13 @@ test('chat follows messages until scrolled up and resumes at the bottom', { tag:
 	await scroll(true);
 	await expect.poll(distance).toBeLessThan(2);
 	await append(3);
+	await expect.poll(distance).toBeLessThan(2);
+
+	await scroll(false);
+	await panel.getByRole('textbox', { name: 'Composer' }).fill('Another question');
+	await panel.getByRole('button', { name: 'Send', exact: true }).click();
+	await expect(transcript.getByText('Another question')).toBeInViewport();
+	await append(5);
 	await expect.poll(distance).toBeLessThan(2);
 
 	async function scroll(bottom: boolean) {
