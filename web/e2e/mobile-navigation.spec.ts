@@ -221,7 +221,7 @@ test('two Devices share one Home and each returns to its own Thread, apart from 
 	await showProjects(page);
 	await page.getByRole('button', { name: 'Drawer', exact: true }).click();
 	await expect(drawer(page).getByRole('tab')).toHaveCount(1);
-	await expect(drawer(page).getByText('One quick question', { exact: true })).toBeVisible();
+	await expect(drawer(page).getByRole('region', { name: 'User message 1' })).toContainText('One quick question');
 
 	await other.goto('/?' + notification);
 	await expect(main(other).getByRole('tab', { selected: true })).toHaveText('Taxes');
