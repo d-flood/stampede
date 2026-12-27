@@ -1,3 +1,37 @@
+## 0.18.0
+
+- Settings → Agents now shows which account each Agent is signed in to, lets you sign in, sign out and switch accounts, and shows live progress while an Agent installs, with a Cancel button. You can also switch or remove OpenCode accounts there.
+- Home respects exclusions across local worktrees. Automations pause for review when a checkout, integration account or approved program changes.
+- Home now pauses Automations that name a new file in an excluded Project through an alternate directory path.
+- Automations can now use Logic to compare integration results and act only when something changes, without installing Python. An Automation can also run a program or script of yours at a set time, once you approve that exact program.
+- Have an Automation leave its message in an open Chat or a Home Thread instead of notifying you, with an optional notification when it arrives. If it can't be delivered, the Attention list opens that occurrence, where you can retry or send it elsewhere without running the Automation again.
+- From the welcome screen or Open Project, go up a level, browse subfolders, or create and open a new folder. On Windows, both editions start in Documents by default and offer shortcuts to Documents and Desktop.
+- Home can now find a memory from a phrase that shares no words with it. Turn on Recall by meaning in What Home knows to download a 29.5 MB model that does the matching on your Host, without sending anything to another service.
+- Ask Home to remember something and it keeps it across Threads, Rigs and restarts, with an Undo in the Chat. Open What Home knows to write its personality, your preferences and its instructions, review changes it proposes, and correct, pin, forget, trace or export its memories.
+- Ask Home what needs attention across this Host’s Projects and follow its links to the conversations behind the answer. You can exclude Projects and review Chat drafts before sending them.
+- Home is now the first tile in the Project rail. Open Threads in the main window, manage Home from the Sidebar, and use Ctrl+Shift+` to switch back to your last Project.
+- Home now recalls the few memories that matter to a message, picks up clear facts as you talk with a link to where you said them, marks its guesses for you to confirm, and never relearns what you corrected or forgot from the same message. Turn on Temporary for a New Thread to talk without your memories, or leaving any.
+- Ask Home to find, write or connect to an MCP server, on this computer or remote. You review it before anything starts or connects, see how far the connection gets and repair it, and choose which tools Home may use on any Rig; other Chats never see them.
+- Finish setting up an MCP server for Home from any Device: review how a missing program such as uv is installed, and enter a server's secrets straight into this computer's protected storage, where no Chat sees them. Anything that needs you at the computer waits in a Terminal, and setup carries on from there.
+- Ask Home, or any Chat, to keep a procedure as a skill or reusable script for Home. You review its exact text and where it came from at Home; approved skills are read when needed, and only you can run a script.
+- Open Home from any Project with its button or Ctrl+Shift+`: one Assistant per Host, shared by your Devices, with separate named Threads. The Drawer still keeps your one-off Chats and Terminals.
+- Home and Project Chats can create worktrees and start independent Linked Chats in them on the Rig you choose. You can see and cancel queued work.
+- Home and Project Chats can follow up with Linked Chats and summarize their results. Take over with your first message or a click, and hand back when ready.
+- Turn on Memory consolidation in What Home knows and choose a Rig and turn limit. Home learns from new messages, shows what each pass used and learned, and asks before replacing anything you settled.
+- General summaries, commit drafts and other one-off OpenCode requests now use the same Chat endpoint as regular messages.
+- OpenCode now shows as ready without signing in and marks free models in the model picker. To use OpenCode Go, open Settings → Agents and choose “Sign in for OpenCode Go” from OpenCode’s menu.
+- Automations can now repeat on chosen days or every so often, or start when a Chat waits for you, a turn finishes, a Run finishes or a Ticket merges. Each shows its next time, time zone and what happens if it's late.
+- Ask a Chat in a Project to remind you at a time, approve the notification it proposes, and Stampede sends it even after you close the Chat. Review, edit, pause, run or cancel reminders from the Chat or from Automations at the foot of the Project rail.
+- Remove a Thread or turn an Assistant off after seeing exactly what ends, what pauses and what stays, and send affected Automations somewhere else instead. A Temporary Thread can now suggest a reminder or Linked Chat, and only the text you review and keep outlasts it.
+- Stampede Work from the Microsoft Store now finds Google Antigravity and Codex in their default install folders and recognizes sign-ins completed outside Stampede. Setup no longer blames the internet connection when it can’t find an Agent.
+- General keeps the conversation going across fresh Sessions with automatic summaries. Choose a Rig for each new Thread and continue it later with a Handoff or a clean start.
+- Ask Home to use one of its integrations at a later time, approve the exact call, and this computer makes it once with every Chat closed and keeps what the server answered. Each integration shows the Automations that depend on it, can be turned off or have its last working version restored, and any change to it stops them until you review them again.
+- Ask Home to warn someone and sign them out five minutes later through one of its integrations, as a single Automation you can extend or cancel from any Device. The sign-out happens only after proof that the warning was on screen for five full minutes and that the same sign-in is still there; otherwise it is dropped and the Attention list says why.
+- Ask Home for a recurring briefing on what changed since its last report: a new Chat that can only read writes it when there is something new, and a report that couldn't be delivered is kept and sent again as it was. An Automation can also send a message to an open Chat's Agent once you approve the exact text.
+- Windows installations now include the Monty license alongside Stampede.
+- Windows no longer occasionally closes a running Agent or Terminal while Stampede saves its state.
+- Stampede Work can open full Terminals in a Project or the Drawer, from Advanced in New Tab, the Command Palette or Ctrl+Shift+T. In either Edition, Settings → General → Terminal in New Tab chooses for each browser whether Terminal sits beside your Rigs.
+
 ## 0.17.0
 
 - Agent updates no longer wait for your Chats to finish. A Claude Code Chat still on an older version offers a restart that keeps the conversation.
