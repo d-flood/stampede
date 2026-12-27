@@ -52,6 +52,7 @@ async fn handoff(agent: &str, target: &str, focus: &str) {
     assert!(next_control(&mut socket, "chat.handoff.error").await["error"].as_str().unwrap().contains("already in progress"));
     fs::remove_file(server.root.path().join("home/handoff")).unwrap();
     let created = created(&mut socket).await;
+    if midturn { wait_for_gate(&server, "main").await; }
     assert_eq!(items(&mut socket, &source).await, before);
     assert_eq!(record(&server, &source)["status"], if midturn { "working" } else { "done" });
     assert!(record(&server, &source)["sideQuestions"].as_array().is_none_or(Vec::is_empty));
@@ -101,9 +102,7 @@ async fn cancelling_a_handoff_leaves_the_source_turn_running() {
     start_discussion(&mut socket, &source).await;
     let before = items(&mut socket, &source).await;
     control(&mut socket, json!({ "type": "chat.sideQuestion", "chatId": source["id"], "question": "What was discussed?" })).await;
-    timeout(Duration::from_secs(10), async {
-        while !server.root.path().join("home/card").exists() { sleep(Duration::from_millis(20)).await; }
-    }).await.unwrap();
+    wait_for_gate(&server, "card").await;
     fs::remove_file(server.root.path().join("home/card")).unwrap();
     control(&mut socket, json!({ "type": "chat.handoff", "chatId": source["id"], "rig": "target" })).await;
     gate(&server, &mut socket).await;
@@ -117,9 +116,7 @@ async fn cancelling_a_handoff_leaves_the_source_turn_running() {
         }
     }).await.unwrap();
     assert_eq!(thread, json!([{ "question": "What was discussed?", "state": "answered", "answer": "Authentication.", "copy": false }]));
-    timeout(Duration::from_secs(10), async {
-        while !server.root.path().join("home/main").exists() { sleep(Duration::from_millis(20)).await; }
-    }).await.unwrap();
+    wait_for_gate(&server, "main").await;
     assert_eq!(record(&server, &source)["status"], "working");
     assert_eq!(items(&mut socket, &source).await, before);
     let received = fs::read_to_string(server.root.path().join("home/source-received.jsonl")).unwrap();
@@ -268,6 +265,13 @@ async fn created(socket: &mut Socket) -> Value {
             if message["type"] == "chat.created" { break message; }
         }
     }).await.unwrap()
+}
+
+async fn wait_for_gate(server: &Server, name: &str) {
+    let path = server.root.path().join("home").join(name);
+    timeout(Duration::from_secs(10), async {
+        while !path.exists() { sleep(Duration::from_millis(20)).await; }
+    }).await.unwrap_or_else(|_| panic!("timed out waiting for {}", path.display()));
 }
 
 async fn gate(server: &Server, socket: &mut Socket) {
