@@ -75,9 +75,20 @@ jobs:
         env:
           BASE_SHA: ${{ needs.pending.outputs.base_sha }}
         run: |
+          # Site-only pushes start no Checks, so no later run would release what they sit on.
+          before_site() {
+            local rev
+            rev=$(git rev-parse "$1")
+            while [ "$rev" != "$BASE_SHA" ] &&
+              git diff --quiet "$rev^1" "$rev" -- . ':!site' ':!.github/workflows/site.yml'; do
+              rev=$(git rev-parse "$rev^1")
+            done
+            echo "$rev"
+          }
+          git reset --hard "$(before_site HEAD)"
           if [ "$(git rev-parse HEAD)" != "$BASE_SHA" ]; then
             # A previous Release can merge its version bump after this push passed Checks.
-            if [ "$(git rev-parse HEAD^1)" != "$BASE_SHA" ] ||
+            if [ "$(before_site HEAD^1)" != "$BASE_SHA" ] ||
                ! tag=$(git describe --exact-match --match 'v[0-9]*' HEAD^2 2>/dev/null) ||
                [ "$(git log -1 --format=%s)" != "Merge Release $tag" ] ||
                [ "$(git merge-tree --write-tree HEAD^1 HEAD^2)" != "$(git rev-parse HEAD^{tree})" ]; then

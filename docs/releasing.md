@@ -4,6 +4,8 @@
 
 Every user-visible change on main carries a changeset in `.changeset/`. Successful Checks on main start Release. A manual Release also requires successful Checks on the same commit. Only one Release runs at a time.
 
+Pushes that change only `site/` or its workflow publish the website and start neither Checks nor a Release.
+
 1. **Prepare** checks for changesets and trusted keys. On the checked revision, `./release` folds the notes into `CHANGELOG.md`, bumps the minor version if any changeset is minor or the patch version otherwise, commits and tags. CI verifies the tag, changelog and keys and saves a Git bundle as `release-commit`. Nothing has been pushed yet.
 2. **Build** produces Host archives on Linux and macOS (x86_64 and aarch64) and Windows (x86_64). macOS and Windows also build Stampede Work installers and native verifiers. In parallel, **Rollback** on Linux and macOS builds a Host with throwaway keys and checks that it restores itself after a broken Update.
 3. **Assemble** creates the manifest and installer scripts. **Sign** runs separately from build code, signs the archives, Work installers, verifiers and manifest with `STAMPEDE_SIGNING_KEY`, then verifies the signatures and checksums.

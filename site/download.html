@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download · Stampede</title>
+<meta name="description" content="Get Stampede or Stampede Work for Windows, Mac or Linux, then connect your phone.">
+<link rel="canonical" href="https://d-flood.github.io/stampede/download.html">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Download · Stampede">
+<meta property="og:description" content="Get Stampede or Stampede Work for Windows, Mac or Linux, then connect your phone.">
+<meta property="og:url" content="https://d-flood.github.io/stampede/download.html">
+<meta property="og:image" content="https://d-flood.github.io/stampede/img/share.jpg">
+<meta property="og:image:alt" content="An orange origami dinosaur walking past paper mountains.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#fbfdfd">
+<link rel="icon" href="img/mark.svg">
+<link rel="apple-touch-icon" href="img/icon.png">
+<link rel="preload" href="fonts/literata-latin-opsz-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="download.js" type="module"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+	<a class="brand" href="./"><img src="img/mark.svg" alt="" width="34" height="34">Stampede</a>
+	<nav aria-label="Main">
+		<a class="wide" href="./#how">How it works</a>
+		<a href="features.html">Features</a>
+		<a class="button small" href="download.html" aria-current="page">Download</a>
+	</nav>
+</header>
+<main id="main" class="get">
+	<section class="wrap" id="download">
+		<h1>Bring one home</h1>
+			<form class="picker">
+				<fieldset><legend>I want</legend>
+					<label><input type="radio" name="edition" value="work" checked><span>Stampede Work</span></label>
+					<label><input type="radio" name="edition" value="code"><span>Stampede</span></label>
+				</fieldset>
+				<fieldset><legend>for</legend>
+					<label><input type="radio" name="os" value="windows" checked><span>Windows</span></label>
+					<label><input type="radio" name="os" value="mac"><span>Mac</span></label>
+					<label><input type="radio" name="os" value="linux"><span>Linux</span></label>
+				</fieldset>
+			</form>
+			<div class="result" aria-live="polite"><noscript><p><a href="https://github.com/d-flood/stampede/releases/latest">Choose a download on GitHub</a></p></noscript></div>
+		<p class="which"><b>Stampede Work</b> is for documents, data and plans. <b>Stampede</b> is for writing software. It’s the same app, and you can switch later in Settings.</p>
+	</section>
+
+	<section class="tint">
+		<div class="wrap">
+			<h2>Your first five minutes</h2>
+			<ol class="steps">
+				<li><h3>Open it</h3><p>Stampede runs in your browser. If you installed it with a command, open the address it prints. Choose <b>Install Stampede</b> in the browser if you’d like its own window.</p></li>
+				<li><h3>Connect an Agent</h3><p>Pick an Agent, such as Claude or Codex, and sign in with your own account. Stampede can install the Agent for you.</p></li>
+				<li><h3>Say what you want</h3><p>Choose a folder, start a Chat and type a sentence. Try “What’s in this folder?”</p></li>
+			</ol>
+		</div>
+	</section>
+
+	<section class="wrap" id="phone">
+		<h2>Put it on your phone</h2>
+		<p class="lede">Your phone reaches your computer over Tailscale, an app that connects your own devices privately. You set it up once.</p>
+		<ol class="steps">
+			<li><h3>Get Tailscale</h3><p>Install <a href="https://tailscale.com/download">Tailscale</a> on your computer and your phone. Sign in to both with the same account.</p></li>
+			<li><h3>Turn on two settings</h3><p>On Tailscale’s <a href="https://login.tailscale.com/admin/dns">DNS page</a>, enable MagicDNS and HTTPS Certificates.</p></li>
+			<li><h3>Run one command</h3><p>Pick the one below that matches how you installed Stampede. It prints an address that ends in <code>ts.net:8443</code>.</p></li>
+			<li><h3>Open that address</h3><p>Visit it on your phone, then add it to your Home Screen. Turn on notifications in Settings.</p></li>
+		</ol>
+		<dl class="commands">
+			<div><dt>Mac or Linux</dt><dd><div class="command"><code>~/.local/bin/stampede install</code><button type="button">Copy</button></div>On a Mac, turn on the command-line tool in Tailscale’s settings first.</dd></div>
+			<div><dt>Windows, from the installer or a command</dt><dd><div class="command"><code>&amp; "$env:LOCALAPPDATA\stampede\bin\stampede.cmd" install</code><button type="button">Copy</button></div>Run it in PowerShell.</dd></div>
+			<div><dt>Windows, from the Microsoft Store</dt><dd><div class="command"><code>tailscale serve --bg --https=8443 http://127.0.0.1:4580</code><button type="button">Copy</button></div>If Stampede’s address on your computer ends in a different number, use that instead of 4580.</dd></div>
+		</dl>
+	</section>
+
+	<section class="wrap questions">
+		<h2>Good to know</h2>
+		<details><summary>Is it free?</summary><p>Yes. Stampede is free and open source. The Agents come from other companies, which may charge for a plan.</p></details>
+		<details><summary>Does my computer have to stay on?</summary><p>Yes, on and awake. Your Agents run there. You can close the Stampede window whenever you like.</p></details>
+		<details><summary>What leaves my computer?</summary><p>What you send an Agent, and the files it reads to do the job, go to the company that makes it, under your own account. There’s no Stampede account and no tracking. Stampede does check for updates, and you can turn that off in Settings.</p></details>
+		<details><summary>Can I use it on a shared computer?</summary><p>We don’t recommend it. Stampede has no password of its own, so anyone with an account on that computer could open yours.</p></details>
+		<details><summary>How do updates work?</summary><p>If you installed from the Microsoft Store, the Store handles them. Otherwise, Stampede tells you when one is ready and you install it from Settings.</p></details>
+		<details><summary>How do I remove it?</summary><p>Your own folders are never touched.</p>
+			<ul>
+				<li><b>From the Microsoft Store:</b> uninstall it in Windows Settings. This also deletes Stampede’s settings and what Home remembers.</li>
+				<li><b>With the Windows installer:</b> uninstall Stampede Work in Windows Settings.</li>
+				<li><b>With the Mac app:</b> run <code>~/.local/bin/stampede uninstall</code> in Terminal, then move the app to the Trash.</li>
+				<li><b>With a command:</b> run <code>stampede uninstall</code> in a terminal.</li>
+			</ul></details>
+	</section>
+</main>
+
+<footer>
+	<div class="herd" aria-hidden="true"></div>
+	<div class="floor">
+		<div class="wrap">
+			<a class="brand" href="./"><img src="img/mark.svg" alt="" width="34" height="34">Stampede</a>
+			<ul>
+				<li><a href="https://github.com/d-flood/stampede/releases">What’s new</a></li>
+				<li><a href="https://github.com/d-flood/stampede/issues">Report a problem</a></li>
+				<li><a href="https://github.com/d-flood/stampede">Source code</a></li>
+			</ul>
+		</div>
+	</div>
+</footer>
+</body>
+</html>

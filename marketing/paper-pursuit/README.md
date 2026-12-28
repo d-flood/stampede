@@ -51,6 +51,10 @@ The opening figure refers to the resident memory of an empty Linux Host with no 
 - `studio/` holds the model, camera, lighting and rasterizer. `texture.py` makes the paper fibers. `render.py` assembles one-second shots and supersamples fast motion.
 - `foley.py` places steps, creases, typing and phone taps. A beat is half a second. `audio.py` mixes and limits the soundtrack, adds the closing reverb tail and checks the frame count before replacing the master.
 
+## Website dinosaurs
+
+`python3 marketing/paper-pursuit/sprites.py` renders the walk cycles in `site/img/` from the same model. Each `dino-*` sheet is a 4 × 4 grid of 16 transparent frames, with `lead` the large one for the home page. The `still-*` images are single frames.
+
 ## Publishing
 
 Use a dedicated GitHub release so the installer links to the latest software release keep working. After review, the first publication can use the following command from the repository root. It publishes only the film and poster.
